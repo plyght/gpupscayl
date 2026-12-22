@@ -9,7 +9,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
     NSAppearanceNameDarkAqua, NSBezelStyle, NSButton, NSButtonType, NSCellImagePosition, NSColor,
-    NSControl, NSControlSize, NSImage, NSSegmentDistribution, NSSegmentStyle,
+    NSControl, NSControlBorderShape, NSControlSize, NSImage, NSSegmentDistribution, NSSegmentStyle,
     NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSSwitch, NSTintProminence,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
@@ -141,12 +141,18 @@ impl Widget {
                 } else {
                     NSBezelStyle::Push
                 });
+                if available!(macos = 26.0) {
+                    button.setBorderShape(NSControlBorderShape::Capsule);
+                }
                 (Self::Button(button), sel!(buttonPressed:))
             }
             Control::Segments { .. } => {
                 let segments = NSSegmentedControl::new(mtm);
                 segments.setTrackingMode(NSSegmentSwitchTracking::SelectOne);
                 segments.setSegmentStyle(NSSegmentStyle::Rounded);
+                if available!(macos = 26.0) {
+                    segments.setBorderShape(NSControlBorderShape::Capsule);
+                }
                 segments.setSegmentDistribution(NSSegmentDistribution::FillProportionally);
                 (Self::Segments(segments), sel!(segmentChanged:))
             }
@@ -338,6 +344,7 @@ pub(super) struct Host {
 
 impl Host {
     pub(super) fn new(
+        id: &str,
         spec: &Control,
         light: bool,
         background: Hsla,
@@ -349,6 +356,7 @@ impl Host {
         let (widget, action) = Widget::new(spec, mtm);
         let target = Target::with_sender(mtm, sender);
         let control = widget.control();
+        control.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
         control.setWantsLayer(true);
         widget.apply(None, spec, target.ivars());
         let view = unsafe { NativeView::new(NonNull::from(control).cast(), window, cx) }?;

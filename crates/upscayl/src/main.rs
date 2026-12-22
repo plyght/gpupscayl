@@ -43,7 +43,15 @@ fn main() -> Result<()> {
 
 fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<()> {
     let status = session.as_ref().map(Session::status);
+    let trace = session.as_ref().map(Session::timer);
+    let mark = move |name| {
+        if let Some(ref trace) = trace {
+            trace.mark(name);
+        }
+    };
+    mark("setup_ms");
     let app = application().with_assets(theme::Assets);
+    mark("application_ms");
     let (incoming, requests) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
         let files = opened_files(urls);
@@ -52,7 +60,7 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
         }
     });
     app.run(move |cx: &mut App| {
-        studio::menus::install(cx);
+        mark("app_ready_ms");
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -71,6 +79,11 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
                 )
             })
             .unwrap_or_else(|| size(px(1240.), px(804.)));
+        let size = if session.as_ref().is_some_and(Session::wide) {
+            gpui::size(px(1320.), px(848.))
+        } else {
+            size
+        };
         let bounds = Bounds::centered(None, size, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -86,20 +99,27 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
             app_id: Some("org.upscayl.GPUI".into()),
             ..Default::default()
         };
-        if let Err(error) = cx.open_window(options, |window, cx| {
+        mark("before_window_ms");
+        let opened = cx.open_window(options, |window, cx| {
+            mark("window_ready_ms");
             let studio = cx.new(|cx| Studio::new(paths, inputs, requests, window, cx));
             if let Some(session) = session {
                 session.start(&studio, window, cx);
             }
             window.focus(&studio.focus_handle(cx), cx);
             window.activate_window();
+            mark("studio_ready_ms");
             studio
-        }) {
+        });
+        if let Err(error) = opened {
             eprintln!("Could not open Upscayl. {error:#}");
             cx.quit();
             return;
         }
+        mark("window_opened_ms");
         cx.activate(true);
+        studio::menus::install(cx);
+        mark("menu_ready_ms");
     });
     status.map_or(Ok(()), |s| s.finish())
 }

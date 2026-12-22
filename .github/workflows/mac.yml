@@ -63,14 +63,27 @@ jobs:
           exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
           "$exe" models --download all
           "$exe" benchmark --model clean --engine coreml
+      - name: Time first launch and five repeat launches
+        timeout-minutes: 3
+        run: |
+          set -eo pipefail
+          mkdir -p target/profile
+          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
+          for run in 1 2 3 4 5 6; do
+            /usr/bin/time -p "$exe" profile-ui --startup-only --report "target/profile/launch-$run.json" 2>&1 | tee -a target/profile/startup.log
+            test -s "target/profile/launch-$run.json"
+          done
       - name: Profile the window and capture native controls
         timeout-minutes: 5
         run: |
           set -eo pipefail
           mkdir -p target/profile
           exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
-          "$exe" profile-ui --frames 180 --screenshots target/profile --report target/profile/metrics.json 2>&1 | tee target/profile/session.log
+          "$exe" profile-ui --wide --frames 240 --screenshots target/profile --report target/profile/metrics.json 2>&1 | tee target/profile/session.log
           test -s target/profile/metrics.json
+          for control in double try format quality upscale lens-size; do
+            grep -F "Exercised AppKit control $control" target/profile/session.log
+          done
           for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side; do
             test -s "target/profile/$scene.png"
             sips -g pixelWidth -g pixelHeight "target/profile/$scene.png"

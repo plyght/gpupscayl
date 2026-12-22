@@ -299,6 +299,7 @@ impl Studio {
         if event.pressed_button != Some(MouseButton::Left) {
             self.viewer.drag = None;
         }
+        let previous = (self.viewer.split, self.viewer.pan, self.viewer.lens);
         match self.viewer.drag {
             Some(Drag::Wipe) => {
                 self.viewer.split = ((x - visible.x) / visible.w.max(1.)).clamp(0., 1.)
@@ -312,12 +313,14 @@ impl Studio {
             None if lens && visible.contains(x, y) => self.viewer.lens = Some((x, y)),
             None => return,
         }
-        cx.notify();
+        if previous != (self.viewer.split, self.viewer.pan, self.viewer.lens) {
+            self.panels.move_viewport(false, cx);
+        }
     }
 
     pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
         if self.viewer.drag.take().is_some() {
-            cx.notify();
+            self.panels.move_viewport(false, cx);
         }
     }
 
@@ -327,10 +330,10 @@ impl Studio {
             && !event.modifiers.control
             && !event.modifiers.platform
         {
-            if self.viewer.zoom.is_some() {
+            if self.viewer.zoom.is_some() && (delta.x != px(0.) || delta.y != px(0.)) {
                 self.viewer.pan.0 += f32::from(delta.x);
                 self.viewer.pan.1 += f32::from(delta.y);
-                cx.notify();
+                self.panels.move_viewport(false, cx);
             }
             cx.stop_propagation();
             return;
@@ -356,9 +359,14 @@ impl Studio {
         if layout.pair {
             dx -= dx.signum() * (layout.viewport.w + 10.) / 4.;
         }
+        let old_zoom = self.viewer.zoom;
         self.viewer.zoom_at(factor, dx, y - layout.viewport.h / 2.);
         cx.stop_propagation();
-        cx.notify();
+        if old_zoom != self.viewer.zoom {
+            let percent = |v: f32| (v * 100.).round() as i32;
+            self.panels
+                .move_viewport(old_zoom.map(percent) != self.viewer.zoom.map(percent), cx);
+        }
     }
 
     pub(super) fn workspace(&self, layout: Layout, t: Theme, cx: &Context<Self>) -> Div {
@@ -412,8 +420,7 @@ impl Studio {
                     .overflow_hidden()
                     .child(content),
             )
-            .when(layout.film > 0., |v| v.child(self.filmstrip(layout, t, cx)))
-            .child(self.status(layout, t, cx))
+            .child(self.panels.footer(layout.film))
     }
 
     fn welcome(&self, t: Theme, cx: &Context<Self>) -> Div {

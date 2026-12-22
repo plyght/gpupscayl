@@ -53,14 +53,21 @@ impl RenderOnce for Native {
         let continuous = matches!(self.spec, Control::Slider { .. });
         let mounted = window.use_keyed_state::<Mounted>(self.id, cx, |window, cx| {
             let (tx, rx) = async_channel::unbounded();
-            let host =
-                match host::Host::new(&self.spec, self.light, self.background, tx, window, cx) {
-                    Ok(host) => Some(host),
-                    Err(e) => {
-                        eprintln!("Cannot attach AppKit control {}. {e:#}", self.id);
-                        None
-                    }
-                };
+            let host = match host::Host::new(
+                self.id,
+                &self.spec,
+                self.light,
+                self.background,
+                tx,
+                window,
+                cx,
+            ) {
+                Ok(host) => Some(host),
+                Err(e) => {
+                    eprintln!("Cannot attach AppKit control {}. {e:#}", self.id);
+                    None
+                }
+            };
             let weak = cx.weak_entity();
             window
                 .spawn(cx, async move |cx| {

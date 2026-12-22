@@ -1,10 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use block2::RcBlock;
-use objc2::{AnyThread, MainThreadMarker, available};
-use objc2_app_kit::NSView;
+use objc2::{AnyThread, MainThreadMarker, available, rc::Retained};
+use objc2_app_kit::{
+    NSAccessibility, NSBezelStyle, NSButton, NSControl, NSSegmentedControl, NSSlider, NSSwitch,
+    NSView, NSWindow,
+};
 use objc2_core_foundation::{CFMutableData, CFString};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess};
-use objc2_foundation::NSError;
+use objc2_foundation::{NSError, NSString};
 use objc2_image_io::CGImageDestination;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
@@ -42,16 +45,98 @@ pub(super) fn capture(
 }
 
 fn window_id(window: &gpui::Window) -> Result<u32> {
+    let native = native_window(window)?;
+    let id = u32::try_from(native.windowNumber())?;
+    ensure!(native.isVisible() && id > 0, "Window is not visible");
+    Ok(id)
+}
+
+fn native_window(window: &gpui::Window) -> Result<Retained<NSWindow>> {
     MainThreadMarker::new().context("AppKit window capture requires the main thread")?;
     let handle = HasWindowHandle::window_handle(window).map_err(anyhow::Error::msg)?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         bail!("Missing AppKit window");
     };
     let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
-    let native = view.window().context("View is detached from its window")?;
-    let id = u32::try_from(native.windowNumber())?;
-    ensure!(native.isVisible() && id > 0, "Window is not visible");
-    Ok(id)
+    view.window().context("View is detached from its window")
+}
+
+fn find_control(root: Retained<NSView>, id: &NSString) -> Option<Retained<NSView>> {
+    if root.isHiddenOrHasHiddenAncestor() {
+        return None;
+    }
+    if let Some(control) = root.downcast_ref::<NSControl>()
+        && control.accessibilityIdentifier().as_deref() == Some(id)
+    {
+        return Some(root);
+    }
+    root.subviews()
+        .to_vec()
+        .into_iter()
+        .find_map(|view| find_control(view, id))
+}
+
+pub(super) enum Interaction {
+    Press,
+    Toggle(bool),
+    Slide(i32),
+    Select(usize),
+}
+
+pub(super) fn interact(window: &gpui::Window, id: &str, action: Interaction) -> Result<()> {
+    let root = native_window(window)?
+        .contentView()
+        .context("Missing content view")?;
+    let view = find_control(root, &NSString::from_str(id))
+        .with_context(|| format!("No visible AppKit control for {id}"))?;
+    let control = view
+        .downcast_ref::<NSControl>()
+        .context("Expected NSControl")?;
+    ensure!(control.isEnabled(), "Disabled control {id}");
+    match action {
+        Interaction::Press => {
+            let button = view
+                .downcast_ref::<NSButton>()
+                .context("Expected NSButton")?;
+            if available!(macos = 26.0) {
+                ensure!(
+                    button.bezelStyle() == NSBezelStyle::Glass,
+                    "Expected a glass button"
+                );
+            }
+        }
+        Interaction::Toggle(value) => {
+            let toggle = view
+                .downcast_ref::<NSSwitch>()
+                .context("Expected NSSwitch")?;
+            toggle.setState(isize::from(value));
+        }
+        Interaction::Slide(value) => {
+            let slider = view
+                .downcast_ref::<NSSlider>()
+                .context("Expected NSSlider")?;
+            ensure!(slider.isContinuous(), "Expected a continuous slider");
+            slider.setDoubleValue(value.into());
+        }
+        Interaction::Select(index) => {
+            let segments = view
+                .downcast_ref::<NSSegmentedControl>()
+                .context("Expected NSSegmentedControl")?;
+            ensure!(
+                (index as isize) < segments.segmentCount(),
+                "Invalid segment"
+            );
+            segments.setSelectedSegment(index as isize);
+        }
+    }
+    let target = control.target().context("Missing control target")?;
+    let selector = control.action().context("Missing control action")?;
+    ensure!(
+        unsafe { control.sendAction_to(Some(selector), Some(&target)) },
+        "Action failed for {id}"
+    );
+    eprintln!("Exercised AppKit control {id}");
+    Ok(())
 }
 
 fn save(id: u32, destination: &Path) -> Result<()> {

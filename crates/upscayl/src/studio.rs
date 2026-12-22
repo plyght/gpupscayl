@@ -6,7 +6,9 @@ mod jobs;
 pub(crate) mod menus;
 #[cfg(target_os = "macos")]
 mod native;
+mod panels;
 pub(crate) mod performance;
+mod preferences;
 mod sheets;
 mod viewer;
 mod widgets;
@@ -92,13 +94,14 @@ const MOD: &str = if cfg!(target_os = "macos") {
 
 pub struct Studio {
     focus: FocusHandle,
+    panels: panels::Panels,
     meter: Option<performance::Meter>,
     paths: Paths,
     installed: std::collections::HashSet<PathBuf>,
     scan_id: u64,
     scanned: bool,
     prefs: Preferences,
-    saved: Preferences,
+    saves: preferences::Saves,
     batch: bool,
     entries: Vec<Entry>,
     import_count: usize,
@@ -136,12 +139,13 @@ impl Studio {
         let prefs = settings.unwrap_or_default();
         let mut this = Self {
             focus: cx.focus_handle(),
+            panels: panels::Panels::new(cx),
+            saves: preferences::Saves::new(paths.settings.clone(), prefs.clone()),
             meter: None,
             paths,
             installed: Default::default(),
             scan_id: 0,
             scanned: false,
-            saved: prefs.clone(),
             prefs,
             batch: false,
             entries: vec![],
@@ -164,6 +168,7 @@ impl Studio {
             pending: Vec::new(),
         };
         cx.observe_self(|s, cx| {
+            s.panels.refresh(cx);
             if !s.pending.is_empty()
                 && !s.busy()
                 && s.sheet.is_none()
@@ -173,6 +178,11 @@ impl Studio {
                 let files = std::mem::take(&mut s.pending);
                 s.import(files, s.batch || !s.entries.is_empty(), cx);
             }
+        })
+        .detach();
+        cx.on_app_quit(|s, _| {
+            s.saves.flush();
+            std::future::ready(())
         })
         .detach();
         cx.spawn(async move |entity, cx| {
@@ -275,11 +285,8 @@ impl Studio {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.saved != self.prefs {
-            match self.prefs.save(&self.paths.settings) {
-                Ok(()) => self.saved = self.prefs.clone(),
-                Err(e) => self.toast(format!("Could not save preferences. {e}"), cx),
-            }
+        if self.meter.is_none() {
+            self.saves.queue(&self.prefs, cx);
         }
         cx.notify();
     }
@@ -375,6 +382,7 @@ impl Focusable for Studio {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let marker = self.meter.as_ref().map(performance::Meter::marker);
+        self.panels.track_viewport(cx);
         let t = Theme::new(self.prefs.appearance, window);
         let layout = self.layout(window);
         self.prepare_detail(layout, window.scale_factor(), cx);
@@ -416,13 +424,13 @@ impl Render for Studio {
                     s.finish_drag(cx);
                 }),
             )
-            .when(panel, |v| v.child(self.sidebar(layout, t, cx)))
+            .when(panel, |v| v.child(self.panels.sidebar(layout.sidebar)))
             .child(
                 column()
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .child(self.toolbar(layout, t, window, cx))
+                    .child(self.panels.toolbar())
                     .child(self.workspace(layout, t, cx)),
             );
         if let Some(message) = &self.toast

@@ -17,12 +17,21 @@ use std::{
 pub(crate) struct Profile {
     #[arg(long, default_value_t=180, value_parser=clap::value_parser!(u32).range(12..=10000), help="Frames to sample for each interaction")]
     frames: u32,
+    #[arg(
+        long,
+        conflicts_with = "frames",
+        help = "Exit after the first frame without loading a model"
+    )]
+    startup_only: bool,
     #[arg(long, value_name = "FILE", help = "Write the measurements as JSON")]
     report: Option<PathBuf>,
+    #[arg(long, help = "Use the full 1320 by 848 point layout for the profile")]
+    wide: bool,
     #[cfg(target_os = "macos")]
     #[arg(
         long,
         value_name = "FOLDER",
+        conflicts_with = "startup_only",
         help = "Save screenshots of this app window"
     )]
     screenshots: Option<PathBuf>,
@@ -39,6 +48,7 @@ impl Profile {
             meter: Meter(Rc::new(Recording {
                 launched,
                 first: Cell::new(None),
+                startup: RefCell::default(),
                 recording: Cell::new(false),
                 paint: RefCell::new(vec![]),
             })),
@@ -62,15 +72,23 @@ impl Status {
 
 struct Recording {
     launched: Instant,
+    startup: RefCell<serde_json::Map<String, Value>>,
     first: Cell<Option<Duration>>,
     recording: Cell<bool>,
     paint: RefCell<Vec<Duration>>,
 }
 
 #[derive(Clone)]
-pub(super) struct Meter(Rc<Recording>);
+pub(crate) struct Meter(Rc<Recording>);
 
 impl Meter {
+    pub fn mark(&self, name: &str) {
+        self.0
+            .startup
+            .borrow_mut()
+            .insert(name.to_string(), json!(ms(self.0.launched.elapsed())));
+    }
+
     pub fn marker(&self) -> impl IntoElement + use<> {
         let start = Instant::now();
         let data = self.0.clone();
@@ -100,6 +118,14 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub fn wide(&self) -> bool {
+        self.options.wide
+    }
+
+    pub fn timer(&self) -> Meter {
+        self.meter.clone()
+    }
+
     pub fn status(&self) -> Status {
         self.status.clone()
     }
@@ -129,6 +155,9 @@ impl Session {
             }
         };
         let first_callback = meter.launched.elapsed();
+        let mut timings = meter.startup.take();
+        timings.insert("first_scene_ms".into(), json!(ms(first)));
+        timings.insert("next_frame_callback_ms".into(), json!(ms(first_callback)));
         let (hz, width, height, density) = cx.update(|w, app| {
             let bounds = w.viewport_size();
             let hz = w.refresh_interval(app).map(|d| 1. / d.as_secs_f64());
@@ -144,6 +173,14 @@ impl Session {
             ms(first),
             ms(first_callback)
         );
+        let mut report = json!({
+            "platform": std::env::consts::OS, "arch": std::env::consts::ARCH,
+            "viewport": [width, height], "scale_factor": density, "reported_refresh_hz": hz,
+            "startup": timings,
+        });
+        if self.options.startup_only {
+            return self.report(&report);
+        }
         wait_for(editor, cx, "model verification", |s| s.scanned).await?;
         ensure!(
             editor.read_with(cx, |s, _| s.installed(&s.prefs.options.model, false)),
@@ -151,20 +188,46 @@ impl Session {
         );
         #[cfg(target_os = "macos")]
         self.capture(cx, "01-Welcome").await?;
+        #[cfg(target_os = "macos")]
+        {
+            for on in [true, false] {
+                interact(cx, "double", mac::Interaction::Toggle(on)).await?;
+                ensure!(
+                    editor.read_with(cx, |s, _| s.prefs.options.scale.double == on),
+                    "NSSwitch did not update Double Upscayl"
+                );
+            }
+        }
+        editor.update(cx, |s, _| s.prefs.notifications = false);
         let start = Instant::now();
-        editor.update(cx, |s, cx| {
-            s.prefs.notifications = false;
-            s.use_sample(cx);
-        });
+        #[cfg(target_os = "macos")]
+        cx.update(|w, _| mac::interact(w, "try", mac::Interaction::Press))??;
+        #[cfg(not(target_os = "macos"))]
+        editor.update(cx, |s, cx| s.use_sample(cx));
         wait_for(editor, cx, "sample preview", |s| {
             !s.busy() && s.viewer.original.is_some()
         })
         .await?;
         next_frame(cx).await?;
         let sample = start.elapsed();
+        #[cfg(target_os = "macos")]
+        {
+            interact(cx, "format", mac::Interaction::Select(1)).await?;
+            interact(cx, "quality", mac::Interaction::Slide(94)).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.prefs.options.format
+                    == upscayl_core::files::Format::Jpeg
+                    && s.prefs.options.quality == 94),
+                "AppKit did not update JPEG export settings"
+            );
+        }
         let start = Instant::now();
+        #[cfg(target_os = "macos")]
+        cx.update(|w, _| mac::interact(w, "upscale", mac::Interaction::Press))??;
+        #[cfg(not(target_os = "macos"))]
         editor.update(cx, |s, cx| {
             s.prefs.options.format = upscayl_core::files::Format::Jpeg;
+            s.prefs.options.quality = 94;
             s.start(cx);
         });
         wait_for(editor, cx, "upscaled image", |s| {
@@ -196,21 +259,12 @@ impl Session {
             eprintln!("{label} {values}");
             interactions.insert(label.into(), values);
         }
-        let report = json!({
-            "platform": std::env::consts::OS, "arch": std::env::consts::ARCH,
-            "viewport": [width, height], "scale_factor": density, "reported_refresh_hz": hz,
-            "startup": {"first_scene_ms": ms(first), "next_frame_callback_ms": ms(first_callback)},
-            "preview_ms": ms(sample), "upscale_and_preview_ms": ms(upscale),
-            "engine": engine, "output": dimensions, "interactions": interactions,
-        });
-        let report = serde_json::to_string_pretty(&report)?;
-        if let Some(path) = &self.options.report {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, &report)?;
-        }
-        println!("{report}");
+        report["preview_ms"] = json!(ms(sample));
+        report["upscale_and_preview_ms"] = json!(ms(upscale));
+        report["engine"] = json!(engine);
+        report["output"] = json!(dimensions);
+        report["interactions"] = Value::Object(interactions);
+        self.report(&report)?;
         #[cfg(target_os = "macos")]
         if self.options.screenshots.is_some() {
             editor.update(cx, |s, cx| {
@@ -223,6 +277,11 @@ impl Session {
                 s.sheet = Some(Sheet::Settings(Tab::General));
                 cx.notify();
             });
+            interact(cx, "lens-size", mac::Interaction::Slide(264)).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.prefs.lens_size == 264),
+                "NSSlider did not update lens size"
+            );
             self.capture(cx, "04-Settings").await?;
             editor.update(cx, |s, cx| {
                 s.sheet = None;
@@ -235,6 +294,18 @@ impl Session {
         Ok(())
     }
 
+    fn report(&self, report: &Value) -> Result<()> {
+        let report = serde_json::to_string_pretty(report)?;
+        if let Some(path) = &self.options.report {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, &report)?;
+        }
+        println!("{report}");
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     async fn capture(&self, cx: &mut AsyncWindowContext, name: &str) -> Result<()> {
         let Some(folder) = &self.options.screenshots else {
@@ -242,9 +313,11 @@ impl Session {
         };
         let path = folder.join(format!("{name}.png"));
         for attempt in 1..=3 {
-            next_frame(cx).await?;
+            for _ in 0..5 {
+                next_frame(cx).await?;
+            }
             cx.background_executor()
-                .timer(Duration::from_millis(240 * attempt))
+                .timer(Duration::from_millis(580 * attempt))
                 .await;
             let result = cx.update(|w, _| mac::capture(w, &path))?.await;
             match result {
@@ -258,6 +331,18 @@ impl Session {
         }
         unreachable!()
     }
+}
+
+#[cfg(target_os = "macos")]
+async fn interact(cx: &mut AsyncWindowContext, id: &str, action: mac::Interaction) -> Result<()> {
+    for _ in 0..2 {
+        next_frame(cx).await?;
+    }
+    cx.update(|w, _| mac::interact(w, id, action))??;
+    for _ in 0..2 {
+        next_frame(cx).await?;
+    }
+    Ok(())
 }
 
 async fn wait_for(
