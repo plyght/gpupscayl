@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, ErrorKind, Write};
+use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use fast_image_resize::Resizer;
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
 use image::metadata::Orientation;
 use image::{
@@ -81,43 +81,86 @@ pub fn validate_size(width: u32, height: u32) -> Result<()> {
 }
 
 pub fn inputs(paths: &[PathBuf], recursive: bool) -> Result<Vec<PathBuf>> {
+    Ok(scan(paths, recursive)?.0)
+}
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+        })
+}
+
+pub fn scan(paths: &[PathBuf], recursive: bool) -> Result<(Vec<PathBuf>, bool)> {
     let mut seen = HashSet::new();
+    let mut roots = HashSet::new();
     let mut files = Vec::new();
+    let mut add = |file: PathBuf| {
+        if paths.len() == 1 || seen.insert(file.clone()) {
+            files.push(file);
+        }
+    };
     for path in paths {
-        let mut walk = WalkDir::new(path).sort_by_file_name();
+        let root = path
+            .canonicalize()
+            .with_context(|| format!("Cannot locate {}", path.display()))?;
+        let info = root.metadata()?;
+        if !info.is_dir() {
+            if info.is_file() && supported(path) {
+                add(root);
+            }
+            continue;
+        }
+        if !roots.insert(root.clone()) {
+            continue;
+        }
+        let mut walk = WalkDir::new(root).sort_by_file_name();
         if !recursive {
             walk = walk.max_depth(1);
         }
-        for entry in walk {
+        for entry in walk.min_depth(1) {
             let entry = entry?;
-            if entry.file_type().is_file()
-                && let Some(ext) = entry.path().extension().and_then(|ext| ext.to_str())
-                && EXTENSIONS
-                    .iter()
-                    .any(|known| known.eq_ignore_ascii_case(ext))
-            {
-                let file = entry
-                    .path()
-                    .canonicalize()
-                    .with_context(|| format!("Cannot locate {}", entry.path().display()))?;
-                if seen.insert(file.clone()) {
-                    files.push(file);
-                }
+            if entry.file_type().is_file() && supported(entry.path()) {
+                add(entry.into_path());
             }
         }
     }
     ensure!(!files.is_empty(), "No supported images found");
-    Ok(files)
+    Ok((files, !roots.is_empty()))
 }
 
-enum Decoder<D> {
-    Jpeg(Box<JpegDecoder<BufReader<File>>>),
+static UNINTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+struct Input<'a> {
+    file: File,
+    cancel: &'a AtomicBool,
+}
+
+impl Read for Input<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        check_cancel(self.cancel)?;
+        self.file.read(bytes)
+    }
+}
+
+impl Seek for Input<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        check_cancel(self.cancel)?;
+        self.file.seek(position)
+    }
+}
+
+enum Decoder<'a, D> {
+    Jpeg(Box<JpegDecoder<BufReader<Input<'a>>>>),
     #[cfg(target_os = "macos")]
     Apple(apple::Photo),
     Other(D),
 }
 
-impl<D: ImageDecoder> Decoder<D> {
+impl<D: ImageDecoder> Decoder<'_, D> {
     fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Jpeg(jpeg) => {
@@ -184,7 +227,15 @@ impl<D: ImageDecoder> Decoder<D> {
     }
 }
 
-fn decoder(path: &Path) -> Result<Decoder<impl ImageDecoder>> {
+fn decoder(path: &Path) -> Result<Decoder<'static, impl ImageDecoder>> {
+    Ok(open(path, &UNINTERRUPTED)?.0)
+}
+
+fn open<'a>(
+    path: &Path,
+    cancel: &'a AtomicBool,
+) -> Result<(Decoder<'a, impl ImageDecoder + use<'a>>, u64)> {
+    check_cancel(cancel)?;
     let info = path
         .metadata()
         .with_context(|| format!("Cannot access {}", path.display()))?;
@@ -198,9 +249,14 @@ fn decoder(path: &Path) -> Result<Decoder<impl ImageDecoder>> {
     {
         let photo =
             apple::Photo::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
-        return Ok(Decoder::Apple(photo));
+        return Ok((Decoder::Apple(photo), info.len()));
     }
-    let mut reader = ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format()?;
+    let file = Input {
+        file: File::open(path)?,
+        cancel,
+    };
+    let mut reader =
+        ImageReader::new(BufReader::with_capacity(64 * 1024, file)).with_guessed_format()?;
     let decoder = if reader.format() == Some(ImageFormat::Jpeg) {
         let options = DecoderOptions::default()
             .jpeg_set_out_colorspace(ColorSpace::RGB)
@@ -229,7 +285,7 @@ fn decoder(path: &Path) -> Result<Decoder<impl ImageDecoder>> {
     };
     let (width, height) = decoder.dimensions();
     validate_size(width, height)?;
-    Ok(decoder)
+    Ok((decoder, info.len()))
 }
 
 pub fn inspect(path: &Path) -> Result<(u32, u32)> {
@@ -279,37 +335,79 @@ fn unpack_bitmap(mut bitmap: RgbaImage) -> Result<DynamicImage> {
 }
 
 pub fn decode(path: &Path) -> Result<DynamicImage> {
-    read_image(path, None)
+    Ok(read_image(path, None, &UNINTERRUPTED)?.image)
 }
 
-fn read_image(path: &Path, max_edge: Option<u32>) -> Result<DynamicImage> {
-    let mut decoder = decoder(path)?;
-    let orientation = decoder.orientation()?;
-    let (w, h) = decoder.dimensions();
-    let (width, height) = if let Some(edge) = max_edge.filter(|&edge| edge < w.max(h)) {
+pub struct Preview {
+    pub image: DynamicImage,
+    pub size: (u32, u32),
+    pub bytes: u64,
+}
+
+fn fit((w, h): (u32, u32), max_edge: Option<u32>) -> (u32, u32) {
+    if let Some(edge) = max_edge.filter(|&edge| edge < w.max(h)) {
         let longest = u64::from(w.max(h));
         let scaled =
             |side: u32| ((u64::from(side) * u64::from(edge) + longest / 2) / longest).max(1) as u32;
         (scaled(w), scaled(h))
     } else {
         (w, h)
-    };
+    }
+}
+
+fn read_image(path: &Path, max_edge: Option<u32>, cancel: &AtomicBool) -> Result<Preview> {
+    let (mut decoder, bytes) = open(path, cancel)?;
+    let orientation = decoder.orientation()?;
+    let size = oriented_size(decoder.dimensions(), orientation);
+    let (width, height) = fit(decoder.dimensions(), max_edge);
+    check_cancel(cancel)?;
     let mut image = decoder
         .pixels(width, height)
         .with_context(|| format!("Cannot decode {}", path.display()))?;
+    check_cancel(cancel)?;
     if image.dimensions() != (width, height) {
-        image = resize(&image, width, height)?;
+        image = if width.max(height) <= 128 {
+            resample(&image, width, height, &thumbnail_options())?
+        } else {
+            resize(&image, width, height)?
+        };
+        check_cancel(cancel)?;
     }
     image.apply_orientation(orientation);
-    Ok(image)
+    Ok(Preview { image, size, bytes })
 }
 
 pub fn preview(path: &Path, max_edge: u32) -> Result<RgbaImage> {
+    Ok(preview_with_info(path, max_edge, &UNINTERRUPTED)?
+        .image
+        .into_rgba8())
+}
+
+pub fn preview_with_info(path: &Path, max_edge: u32, cancel: &AtomicBool) -> Result<Preview> {
     ensure!(max_edge > 0, "Preview size must be positive");
-    Ok(read_image(path, Some(max_edge))?.into_rgba8())
+    read_image(path, Some(max_edge), cancel)
+}
+
+pub fn thumbnail(image: &DynamicImage, max_edge: u32) -> Result<DynamicImage> {
+    ensure!(max_edge > 0, "Thumbnail size must be positive");
+    let (width, height) = fit(image.dimensions(), Some(max_edge));
+    resample(image, width, height, &thumbnail_options())
+}
+
+fn thumbnail_options() -> ResizeOptions {
+    ResizeOptions::new().resize_alg(ResizeAlg::SuperSampling(FilterType::Bilinear, 3))
 }
 
 pub fn resize(image: &DynamicImage, width: u32, height: u32) -> Result<DynamicImage> {
+    resample(image, width, height, &ResizeOptions::new())
+}
+
+fn resample(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    options: &ResizeOptions,
+) -> Result<DynamicImage> {
     validate_size(width, height)?;
     validate_size(image.width(), image.height())?;
     let pixels = u64::from(width.max(image.width())) * u64::from(height.max(image.height()));
@@ -319,7 +417,7 @@ pub fn resize(image: &DynamicImage, width: u32, height: u32) -> Result<DynamicIm
     );
     let mut target = DynamicImage::new(width, height, image.color());
     target.set_color_space(image.color_space())?;
-    Resizer::new().resize(image, &mut target, None)?;
+    Resizer::new().resize(image, &mut target, options)?;
     Ok(target)
 }
 
@@ -636,6 +734,16 @@ mod tests {
         File::create(&unrelated)?;
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, nested.join("cycle"))?;
+        assert!(!scan(std::slice::from_ref(&first), true)?.1);
+        assert_eq!(
+            scan(&[root.clone(), root.clone()], true)?,
+            (vec![first.clone(), second.clone(), third.clone()], true)
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            inputs(&[nested.join("cycle"), root.clone(), first.clone()], false)?,
+            [first.clone(), second.clone()]
+        );
         assert_eq!(
             inputs(&[root.clone(), second.clone()], false)?,
             [first.clone(), second.clone()]
@@ -645,6 +753,30 @@ mod tests {
             [third, first, second]
         );
         assert!(inputs(&[unrelated], true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_previews_stop_at_the_next_file_operation() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("source.png");
+        image().save(&path)?;
+        let cancel = AtomicBool::new(false);
+        let mut reader = Input {
+            file: File::open(&path)?,
+            cancel: &cancel,
+        };
+        let mut header = [0; 8];
+        reader.read_exact(&mut header)?;
+        cancel.store(true, Ordering::Relaxed);
+        assert!(reader.read_exact(&mut header).is_err());
+        assert!(reader.rewind().is_err());
+        assert!(preview_with_info(&path, 2560, &cancel).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        let preview = preview_with_info(&path, 9, &cancel)?;
+        assert_eq!(preview.size, image().dimensions());
+        assert_eq!(preview.image.dimensions(), (9, 5));
+        assert_eq!(preview.bytes, path.metadata()?.len());
         Ok(())
     }
 
@@ -663,8 +795,12 @@ mod tests {
             assert_eq!(preview(&path, 128)?, expected.into_rgba8());
             let size = if value >= 5 { (8, 16) } else { (16, 8) };
             assert_eq!(preview(&path, 16)?.dimensions(), size);
+            let info = preview_with_info(&path, 16, &UNINTERRUPTED)?;
+            assert_eq!(info.size, inspect(&path)?);
+            assert_eq!(info.image.dimensions(), size);
         }
         assert!(preview(&path, 0).is_err());
+        assert!(thumbnail(&image(), 0).is_err());
         assert_eq!(preview(&path, 1)?.dimensions(), (1, 1));
         Ok(())
     }

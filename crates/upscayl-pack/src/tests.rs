@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn precompiles_shaders_only_for_macs_with_the_metal_toolchain() {
+    for host in [Host::Mac, Host::Linux, Host::Windows] {
+        for compiler in [false, true] {
+            let command = release_build(host, Path::new("app"), Path::new("target"), compiler);
+            assert_eq!(
+                command.get_args().any(|arg| arg == "--no-default-features"),
+                host == Host::Mac && compiler
+            );
+            assert_eq!(
+                command.get_envs().any(|(key, value)| {
+                    key == "MACOSX_DEPLOYMENT_TARGET" && value == Some("14.0".as_ref())
+                }),
+                host == Host::Mac
+            );
+            assert!(command.get_args().any(|arg| arg == "--locked"));
+            assert!(command.get_args().any(|arg| arg == "--release"));
+        }
+    }
+}
+
+#[test]
 fn associations_are_alternate_viewers() {
     let plist = metadata::plist();
     assert!(plist.contains("<key>CFBundleExecutable</key><string>Upscayl</string>"));

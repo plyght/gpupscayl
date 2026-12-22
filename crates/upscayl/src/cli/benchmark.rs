@@ -124,7 +124,10 @@ mod tests {
         let err = args
             .command
             .unwrap()
-            .run(dir.path().to_owned())
+            .run(
+                crate::prefs::Paths::new(Some(dir.path().to_owned())).unwrap(),
+                std::time::Instant::now(),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("No installed models"));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);

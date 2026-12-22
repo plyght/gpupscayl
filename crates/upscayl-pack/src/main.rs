@@ -57,19 +57,59 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| workspace.join("target"));
     let target = std::path::absolute(target)?;
     if build {
-        let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-        cargo
-            .current_dir(workspace)
-            .args(["build", "--release", "--locked", "-p", "upscayl"])
-            .env("CARGO_TARGET_DIR", &target);
-        if host == Host::Mac {
-            cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
-        }
-        run(&mut cargo)?;
+        let precompile = host == Host::Mac && metal_toolchain().unwrap_or(false);
+        run(&mut release_build(host, workspace, &target, precompile))?;
     }
     let path = package(&target, host)?;
     println!("{}", path.display());
     Ok(())
+}
+
+fn metal_toolchain() -> std::io::Result<bool> {
+    let dir = tempfile::tempdir()?;
+    let sdk = env::var_os("SDKROOT").unwrap_or_else(|| "macosx".into());
+    fs::write(
+        dir.path().join("probe.metal"),
+        "kernel void probe(device float *pixel [[buffer(0)]]) { *pixel = 1.0f; }",
+    )?;
+    let compile = |args: &[&str]| {
+        Command::new("/usr/bin/xcrun")
+            .current_dir(dir.path())
+            .arg("-sdk")
+            .arg(&sdk)
+            .args(args)
+            .output()
+            .map(|output| output.status.success())
+    };
+    Ok(compile(&[
+        "metal",
+        "-gline-tables-only",
+        "-mmacosx-version-min=12.0",
+        "-MO",
+        "-c",
+        "probe.metal",
+        "-o",
+        "probe.air",
+    ])? && compile(&["metallib", "probe.air", "-o", "probe.metallib"])?
+        && dir.path().join("probe.metallib").metadata()?.len() > 0)
+}
+
+fn release_build(host: Host, workspace: &Path, target: &Path, precompile: bool) -> Command {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
+        .current_dir(workspace)
+        .args(["build", "--release", "--locked", "-p", "upscayl"])
+        .env("CARGO_TARGET_DIR", target);
+    if host == Host::Mac {
+        cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
+        if precompile {
+            eprintln!("Building with precompiled Metal shaders");
+            cargo.arg("--no-default-features");
+        } else {
+            eprintln!("Metal compiler unavailable. GPUI will compile shaders at launch.");
+        }
+    }
+    cargo
 }
 
 fn run(command: &mut Command) -> Result<()> {

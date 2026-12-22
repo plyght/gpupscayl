@@ -85,8 +85,11 @@ impl Studio {
             let installed = task.await;
             let _ = this.update(cx, |s, cx| {
                 if id == s.scan_id {
-                    s.installed = installed;
-                    cx.notify();
+                    s.scanned = true;
+                    if s.installed != installed {
+                        s.installed = installed;
+                        cx.notify();
+                    }
                 }
             });
         })

@@ -2,6 +2,8 @@ use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, RgbaImage};
 use std::ops::Range;
 
+use super::files::PREVIEW_EDGE;
+
 const EDGE: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +99,7 @@ pub(super) fn plan(
 ) -> Option<Crop> {
     let (width, height) = size;
     let longest = width.max(height);
-    if longest <= EDGE
+    if longest <= PREVIEW_EDGE
         || width == 0
         || height == 0
         || !device_scale.is_finite()
@@ -107,7 +109,7 @@ pub(super) fn plan(
     }
     let needs_detail = |pixels: u32, logical: f32| {
         let edge = u64::from(longest);
-        let preview = ((u64::from(pixels) * u64::from(EDGE) + edge / 2) / edge).max(1);
+        let preview = ((u64::from(pixels) * u64::from(PREVIEW_EDGE) + edge / 2) / edge).max(1);
         preview < u64::from(pixels) && f64::from(logical) * f64::from(device_scale) > preview as f64
     };
     if !needs_detail(width, rect.2) && !needs_detail(height, rect.3) {
@@ -139,14 +141,15 @@ mod tests {
         let size = (6144, 3072);
         let bounds = (-1024.0, -512.0, 3072.0, 1536.0);
         let clip = (0.0, 0.0, 640.0, 320.0);
-        assert_eq!(plan(size, bounds, clip, 1.0, None), None);
-        assert_eq!(plan((4096, 2048), bounds, clip, 2.0, None), None);
+        assert_eq!(plan(size, bounds, clip, 0.8, None), None);
+        assert_eq!(plan((2560, 1280), bounds, clip, 2.0, None), None);
+        assert!(plan((4096, 2048), bounds, clip, 2.0, None).is_some());
         let crop = plan(size, bounds, clip, 2.0, None).unwrap();
         assert_eq!(crop.x * 2 + crop.w, 2 * 2048 + 1280);
         assert_eq!(crop.y * 2 + crop.h, 2 * 1024 + 640);
         assert_eq!(plan(size, bounds, clip, 3.0, None), Some(crop));
         assert_eq!(
-            plan(size, (0.0, 0.0, 2048.0, 1024.0), clip, 2.0, None),
+            plan(size, (0.0, 0.0, 2048.0, 1024.0), clip, 1.25, None),
             None
         );
     }

@@ -1,8 +1,9 @@
+#[cfg(target_os = "macos")]
+mod mac;
+
 use super::*;
 use directories::UserDirs;
-use gpui::{
-    Div, PathPromptOptions, ScrollStrategy, Stateful, UniformListScrollHandle, uniform_list,
-};
+use gpui::{Div, ScrollStrategy, Stateful, UniformListScrollHandle, uniform_list};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,17 +30,22 @@ impl Pick {
         matches!(self, Self::Folder | Self::Output | Self::ModelDir)
     }
 
-    fn allows(self, path: &Path) -> bool {
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return false;
-        };
+    fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Images => upscayl_core::files::EXTENSIONS
-                .iter()
-                .any(|e| e.eq_ignore_ascii_case(ext)),
-            Self::Models => ext.eq_ignore_ascii_case("safetensors"),
-            _ => false,
+            Self::Images => upscayl_core::files::EXTENSIONS,
+            Self::Models => &["safetensors"],
+            _ => &[],
         }
+    }
+
+    fn allows(self, path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                self.extensions()
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(ext))
+            })
     }
 }
 
@@ -192,37 +198,49 @@ impl Studio {
             self.open_browser(kind, cx);
             return;
         }
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: !kind.folders(),
-            directories: kind.folders(),
-            multiple: !kind.folders(),
-            prompt: Some(kind.title().into()),
-        });
+        #[cfg(target_os = "macos")]
+        let prompt = mac::prompt(kind, self.picker_directory(kind));
+        #[cfg(not(target_os = "macos"))]
+        let prompt = {
+            let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: !kind.folders(),
+                directories: kind.folders(),
+                multiple: !kind.folders(),
+                prompt: Some(kind.title().into()),
+            });
+            async move { paths.await? }
+        };
         cx.spawn(async move |this, cx| {
             let answer = prompt.await;
             let _ = this.update(cx, |s, cx| match answer {
-                Ok(Ok(Some(paths))) => s.picked(kind, paths, cx),
-                Ok(Ok(None)) => {}
-                _ => s.open_browser(kind, cx),
+                Ok(Some(paths)) => s.picked(kind, paths, cx),
+                Ok(None) => {}
+                Err(_) => s.open_browser(kind, cx),
             });
         })
         .detach();
     }
 
-    fn open_browser(&mut self, kind: Pick, cx: &mut Context<Self>) {
+    fn picker_directory(&self, kind: Pick) -> Option<PathBuf> {
         let current = if kind == Pick::Output {
             self.prefs.output.as_ref()
         } else {
             None
         };
-        let path = current
+        current
             .cloned()
             .or_else(|| self.last_dir.clone())
             .or_else(|| {
                 self.current()
                     .and_then(|item| item.path.parent().map(Path::to_owned))
             })
-            .filter(|p| p.is_dir() && !p.starts_with(&self.paths.inbox))
+            .filter(|p| !p.starts_with(&self.paths.inbox))
+    }
+
+    fn open_browser(&mut self, kind: Pick, cx: &mut Context<Self>) {
+        let path = self
+            .picker_directory(kind)
+            .filter(|p| p.is_dir())
             .or_else(|| {
                 self.paths
                     .pictures
@@ -679,6 +697,22 @@ pub(super) fn overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_filters_cover_every_supported_image_and_only_pulse_models() {
+        for ext in upscayl_core::files::EXTENSIONS {
+            let path = PathBuf::from(format!("photo.{}", ext.to_ascii_uppercase()));
+            assert!(Pick::Images.allows(&path));
+            assert!(!Pick::Models.allows(&path));
+        }
+        let model = Path::new("pulse.SAFETENSORS");
+        assert!(Pick::Models.allows(model));
+        assert!(!Pick::Images.allows(model));
+        for kind in [Pick::Output, Pick::Folder, Pick::ModelDir] {
+            assert!(kind.folders());
+            assert!(kind.extensions().is_empty());
+        }
+    }
 
     #[test]
     fn folder_picker_filters_files_without_hiding_folders() {

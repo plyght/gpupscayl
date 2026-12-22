@@ -4,8 +4,12 @@ mod detail;
 mod files;
 mod jobs;
 pub(crate) mod menus;
+#[cfg(target_os = "macos")]
+mod native;
+pub(crate) mod performance;
 mod sheets;
 mod viewer;
+mod widgets;
 
 use crate::{
     prefs::{Compare, Paths, Preferences},
@@ -25,8 +29,13 @@ use std::{
 };
 use upscayl_core::{Dimensions, Export};
 use viewer::{View, Viewer};
+use widgets::Widgets;
 
 type Picture = Arc<RenderImage>;
+
+fn retire(photo: Picture, cx: &mut Context<Studio>) {
+    cx.defer(move |cx| cx.drop_image(photo, None));
+}
 
 struct Entry {
     path: PathBuf,
@@ -39,6 +48,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn is_import(&self, paths: &Paths) -> bool {
+        self.paste.is_some() || self.path.starts_with(&paths.inbox)
+    }
+
     fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -79,13 +92,17 @@ const MOD: &str = if cfg!(target_os = "macos") {
 
 pub struct Studio {
     focus: FocusHandle,
+    meter: Option<performance::Meter>,
     paths: Paths,
     installed: std::collections::HashSet<PathBuf>,
     scan_id: u64,
+    scanned: bool,
     prefs: Preferences,
     saved: Preferences,
     batch: bool,
     entries: Vec<Entry>,
+    import_count: usize,
+    previews: files::Previews,
     selected: usize,
     loading: bool,
     revisions: u64,
@@ -119,13 +136,17 @@ impl Studio {
         let prefs = settings.unwrap_or_default();
         let mut this = Self {
             focus: cx.focus_handle(),
+            meter: None,
             paths,
             installed: Default::default(),
             scan_id: 0,
+            scanned: false,
             saved: prefs.clone(),
             prefs,
             batch: false,
             entries: vec![],
+            import_count: 0,
+            previews: files::Previews::default(),
             selected: 0,
             loading: false,
             revisions: 0,
@@ -207,9 +228,7 @@ impl Studio {
     }
 
     fn has_imports(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.paste.is_some() || entry.path.starts_with(&self.paths.inbox))
+        self.import_count != 0
     }
 
     fn output(&self) -> Option<PathBuf> {
@@ -355,6 +374,7 @@ impl Focusable for Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let marker = self.meter.as_ref().map(performance::Meter::marker);
         let t = Theme::new(self.prefs.appearance, window);
         let layout = self.layout(window);
         self.prepare_detail(layout, window.scale_factor(), cx);
@@ -374,11 +394,7 @@ impl Render for Studio {
             .text_size(px(13.))
             .line_height(px(19.))
             .text_color(t.ink)
-            .bg(if cfg!(target_os = "macos") {
-                t.paper.opacity(0.90)
-            } else {
-                t.paper
-            })
+            .bg(t.paper)
             .track_focus(&self.focus)
             .key_context("Upscayl")
             .on_action(cx.listener(Self::handle_menu))
@@ -441,6 +457,6 @@ impl Render for Studio {
         if let Some(picker) = &self.picker {
             shell = shell.child(self.picker_view(picker, t, window, cx));
         }
-        self.with_resize_edges(shell, window)
+        self.with_resize_edges(shell, window).children(marker)
     }
 }

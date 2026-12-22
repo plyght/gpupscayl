@@ -16,24 +16,6 @@ pub(super) fn model_icon(model: &Model) -> Icon {
     }
 }
 
-pub(super) fn text_toggle(
-    t: Theme,
-    id: &'static str,
-    text: &'static str,
-    checked: bool,
-) -> Stateful<Div> {
-    row()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(text)
-        .gap(px(8.))
-        .justify_between()
-        .cursor_pointer()
-        .h(px(28.))
-        .child(label(text, 13.))
-        .child(t.switch(checked))
-}
-
 fn mark(t: Theme) -> Div {
     let mut mark = div()
         .relative()
@@ -90,18 +72,15 @@ impl Studio {
                 )
                 .on_click(click(cx, |s, _, _| s.prefs.show_sidebar = false)),
             );
-        let mode = t.track().children(
-            [
-                (false, "Single", Icon::Image),
-                (true, "Batch", Icon::Images),
-            ]
-            .map(|(batch, text, icon)| {
-                t.segment(text, self.batch == batch)
-                    .child(t.glyph(icon, 14.))
-                    .child(text)
-                    .on_click(click(cx, move |s, _, cx| s.switch_mode(batch, cx)))
-            }),
-        );
+        let mode = Widgets::new(t, cx)
+            .on(t.paper)
+            .enabled(!self.busy())
+            .segments(
+                "mode",
+                [(false, "Single"), (true, "Batch")],
+                self.batch,
+                |s, batch, cx| s.switch_mode(batch, cx),
+            );
         let short = layout.height < 675.;
         let gap = if short {
             8.
@@ -323,13 +302,13 @@ impl Studio {
         let scale = self.prefs.options.scale;
         let custom = scale.width.is_some() || ![2, 3, 4, 8].contains(&scale.factor);
         let can_double = scale.width.is_none() && (2..=4).contains(&scale.factor);
-        let double = text_toggle(t, "double", "Double Upscayl", scale.double)
-            .when(!can_double, |v| v.opacity(0.5).cursor_default())
-            .when(can_double, |v| {
-                v.on_click(click(cx, |s, _, _| {
-                    s.prefs.options.scale.double = !s.prefs.options.scale.double
-                }))
-            });
+        let controls = Widgets::new(t, cx).on(t.paper).enabled(!self.busy());
+        let double = controls.enabled(can_double && !self.busy()).toggle(
+            "double",
+            "Double Upscayl",
+            scale.double,
+            |s, checked| s.prefs.options.scale.double = checked,
+        );
         let value = if scale.double {
             format!("{}× total", scale.effective())
         } else if custom {
@@ -348,28 +327,23 @@ impl Studio {
                     .child(spacer())
                     .child(t.small(value)),
             )
-            .child(
-                t.track()
-                    .children([2, 3, 4, 8].map(|v| {
-                        t.segment(("factor", v as usize), !custom && scale.factor == v)
-                            .child(format!("{v}×"))
-                            .on_click(click(cx, move |s, _, _| {
-                                let scale = &mut s.prefs.options.scale;
-                                scale.factor = v;
-                                scale.width = None;
-                                if v > 4 {
-                                    scale.double = false;
-                                }
-                            }))
-                    }))
-                    .child(
-                        t.segment("custom", custom)
-                            .flex_none()
-                            .w(px(69.))
-                            .child("Custom")
-                            .on_click(click(cx, |s, _, _| s.custom_size())),
-                    ),
-            )
+            .child(controls.segments(
+                "scale",
+                [(2, "2×"), (3, "3×"), (4, "4×"), (8, "8×"), (0, "Custom")],
+                if custom { 0 } else { scale.factor },
+                |s, factor, _| {
+                    if factor == 0 {
+                        s.custom_size();
+                        return;
+                    }
+                    let scale = &mut s.prefs.options.scale;
+                    scale.factor = factor;
+                    scale.width = None;
+                    if factor > 4 {
+                        scale.double = false;
+                    }
+                },
+            ))
             .child(double)
     }
 
@@ -391,48 +365,65 @@ impl Studio {
                     .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Destination))),
             )
             .child(
-                t.track().children(
-                    [
-                        (Format::Png, "PNG"),
-                        (Format::Jpeg, "JPG"),
-                        (Format::Webp, "WebP"),
-                    ]
-                    .map(|(format, text)| {
-                        t.segment(text, options.format == format)
-                            .child(text)
-                            .on_click(click(cx, move |s, _, _| s.prefs.options.format = format))
-                    }),
-                ),
+                Widgets::new(t, cx)
+                    .on(t.paper)
+                    .enabled(!self.busy())
+                    .segments(
+                        "format",
+                        [
+                            (Format::Png, "PNG"),
+                            (Format::Jpeg, "JPG"),
+                            (Format::Webp, "WebP"),
+                        ],
+                        options.format,
+                        |s, format, _| s.prefs.options.format = format,
+                    ),
             )
             .when(options.format != Format::Png, |c| {
-                c.child(
-                    row()
-                        .h(px(26.))
-                        .child(t.small("Quality"))
-                        .child(spacer())
-                        .child(
-                            t.icon_btn("quality-less", Icon::Minus, "Lower quality")
-                                .size(px(23.))
-                                .on_click(click(cx, |s, _, _| {
-                                    let q = &mut s.prefs.options.quality;
-                                    *q = q.saturating_sub(5).max(1);
-                                })),
-                        )
-                        .child(
-                            row()
-                                .justify_center()
-                                .w(px(48.))
-                                .child(label(format!("{}%", options.quality), 12.)),
-                        )
-                        .child(
-                            t.icon_btn("quality-more", Icon::Plus, "Higher quality")
-                                .size(px(23.))
-                                .on_click(click(cx, |s, _, _| {
-                                    let q = &mut s.prefs.options.quality;
-                                    *q = (*q + 5).min(100);
-                                })),
-                        ),
-                )
+                let fallback = row()
+                    .child(
+                        t.icon_btn("quality-less", Icon::Minus, "Lower quality")
+                            .size(px(23.))
+                            .on_click(click(cx, |s, _, _| {
+                                let q = &mut s.prefs.options.quality;
+                                *q = q.saturating_sub(5).max(1);
+                            })),
+                    )
+                    .child(
+                        row()
+                            .justify_center()
+                            .w(px(48.))
+                            .child(label(format!("{}%", options.quality), 12.)),
+                    )
+                    .child(
+                        t.icon_btn("quality-more", Icon::Plus, "Higher quality")
+                            .size(px(23.))
+                            .on_click(click(cx, |s, _, _| {
+                                let q = &mut s.prefs.options.quality;
+                                *q = (*q + 5).min(100);
+                            })),
+                    );
+                let quality = row().h(px(28.)).gap(px(10.)).child(t.small("Quality"));
+                #[cfg(target_os = "macos")]
+                let quality = quality
+                    .child(
+                        Widgets::new(t, cx)
+                            .on(t.paper)
+                            .enabled(!self.busy())
+                            .appkit()
+                            .slider(
+                                "quality",
+                                "Output quality",
+                                1..=100,
+                                options.quality as i32,
+                                fallback,
+                                |s, value| s.prefs.options.quality = value as u8,
+                            ),
+                    )
+                    .child(label(format!("{}%", options.quality), 12.).w(px(37.)));
+                #[cfg(not(target_os = "macos"))]
+                let quality = quality.child(spacer()).child(fallback);
+                c.child(quality)
             })
     }
 
@@ -453,11 +444,12 @@ impl Studio {
                 )
                 .child(t.meter(job.fraction()))
                 .child(
-                    t.button("stop", false)
-                        .h(px(36.))
-                        .child(t.glyph(Icon::CircleStop, 16.))
-                        .child("Stop")
-                        .on_click(click(cx, |s, _, cx| s.cancel(cx))),
+                    Widgets::new(t, cx)
+                        .on(t.paper)
+                        .button("stop", "Stop", 0.)
+                        .height(36.)
+                        .icon(Icon::CircleStop, "stop.circle")
+                        .press(|s, _, cx| s.cancel(cx)),
                 );
         }
         let options = &self.prefs.options;
@@ -499,36 +491,30 @@ impl Studio {
                 .child(t.glyph(Icon::Shield, 12.))
                 .child(label("Processed on this device", 11.))
         };
+        let (glyph, symbol) = if choose {
+            (Icon::FolderOpen, "folder")
+        } else if install {
+            (Icon::Download, "arrow.down.circle")
+        } else {
+            (Icon::ImageUpscale, "arrow.up.left.and.arrow.down.right")
+        };
         frame.child(dimensions_row).child(
-            t.button("upscale", true)
-                .h(px(38.))
-                .gap(px(8.))
-                .child(
-                    t.glyph(
-                        if choose {
-                            Icon::FolderOpen
-                        } else if install {
-                            Icon::Download
-                        } else {
-                            Icon::ImageUpscale
-                        },
-                        17.,
-                    )
-                    .text_color(t.inverse),
-                )
-                .child(label(action, 14.).font_weight(FontWeight::SEMIBOLD))
-                .when(inactive, |b| b.opacity(0.42).cursor_default())
-                .when(!inactive, |b| {
-                    b.on_click(click(cx, move |s, _, cx| {
-                        if choose {
-                            s.sheet = Some(Sheet::Models);
-                        } else if amount == 0 {
-                            let options = &s.prefs.options;
-                            s.install(vec![(options.model.clone(), options.scale.small())], cx);
-                        } else {
-                            s.start(cx);
-                        }
-                    }))
+            Widgets::new(t, cx)
+                .on(t.paper)
+                .enabled(!inactive)
+                .button("upscale", action, 0.)
+                .height(38.)
+                .primary()
+                .icon(glyph, symbol)
+                .press(move |s, _, cx| {
+                    if choose {
+                        s.sheet = Some(Sheet::Models);
+                    } else if amount == 0 {
+                        let options = &s.prefs.options;
+                        s.install(vec![(options.model.clone(), options.scale.small())], cx);
+                    } else {
+                        s.start(cx);
+                    }
                 }),
         )
     }

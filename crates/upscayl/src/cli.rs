@@ -42,6 +42,8 @@ pub enum Command {
     Upscale(Upscale),
     #[command(about = "Time local models on the bundled photo without keeping any exports")]
     Benchmark(benchmark::Benchmark),
+    #[command(about = "Measure launch, sample processing and interactive frame times")]
+    ProfileUi(crate::studio::performance::Profile),
 }
 
 #[derive(Args)]
@@ -125,9 +127,11 @@ fn model_by_id(id: String) -> Result<Model> {
 }
 
 impl Command {
-    pub fn run(self, models_dir: PathBuf) -> Result<()> {
+    pub fn run(self, paths: crate::prefs::Paths, launched: std::time::Instant) -> Result<()> {
         let cancel = AtomicBool::new(false);
+        let models_dir = paths.models.clone();
         match self {
+            Self::ProfileUi(profile) => return profile.run(paths, launched),
             Self::Devices => {
                 println!("cpu          CPU");
                 if Engine::HAS_COREML {

@@ -41,7 +41,7 @@ impl Refinement {
 
     fn clear(&mut self, cx: &mut Context<Studio>) {
         if let Some((_, photo)) = self.frame.take() {
-            cx.drop_image(photo, None);
+            retire(photo, cx);
         }
         *self = Self {
             version: self.version.wrapping_add(1),
@@ -115,7 +115,7 @@ impl Studio {
             let Some((size, path)) = data else {
                 continue;
             };
-            if size.0.max(size.1) <= 4096 {
+            if size.0.max(size.1) <= files::PREVIEW_EDGE {
                 continue;
             }
             if after && (!result || self.viewer.view == View::Original) {
@@ -188,7 +188,7 @@ impl Studio {
                         Ok((pixels, image)) => {
                             detail.pixels = Some(pixels);
                             if let Some((_, old)) = detail.frame.replace((crop, image)) {
-                                cx.drop_image(old, None);
+                                retire(old, cx);
                             }
                         }
                         Err(e) => {

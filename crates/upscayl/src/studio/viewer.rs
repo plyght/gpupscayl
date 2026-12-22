@@ -70,7 +70,7 @@ impl Viewer {
             .into_iter()
             .flatten()
         {
-            cx.drop_image(pic, None);
+            retire(pic, cx);
         }
     }
 
@@ -242,7 +242,7 @@ impl Studio {
         }
     }
 
-    fn pointer_down(
+    pub(super) fn pointer_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -343,7 +343,7 @@ impl Studio {
         );
     }
 
-    fn zoom_point(
+    pub(super) fn zoom_point(
         &mut self,
         point: Point<Pixels>,
         factor: f32,
@@ -379,9 +379,10 @@ impl Studio {
                         .child(e.clone()),
                 )
                 .child(
-                    t.button("another", false)
-                        .child("Choose another")
-                        .on_click(click(cx, |s, _, cx| s.pick(Pick::Images, cx))),
+                    Widgets::new(t, cx)
+                        .on(t.pane)
+                        .button("another", "Choose another", 144.)
+                        .press(|s, _, cx| s.pick(Pick::Images, cx)),
                 )
         } else if let Some(image) = &self.viewer.original {
             self.preview_view(layout, image.clone(), t, cx)
@@ -525,29 +526,33 @@ impl Studio {
                     .gap(px(10.))
                     .mt(px(14.))
                     .child(
-                        t.button("welcome-open", true)
-                            .h(px(34.))
-                            .child(
-                                t.glyph(
-                                    if batch {
-                                        Icon::FolderOpen
-                                    } else {
-                                        Icon::ImagePlus
-                                    },
-                                    15.,
-                                )
-                                .text_color(t.inverse),
+                        Widgets::new(t, cx)
+                            .on(t.pane)
+                            .button(
+                                "welcome-open",
+                                if batch { "Open folder" } else { "Open image" },
+                                148.,
                             )
-                            .child(if batch { "Open folder" } else { "Open image" })
-                            .on_click(click(cx, |s, _, cx| {
+                            .height(34.)
+                            .primary()
+                            .icon(
+                                if batch {
+                                    Icon::FolderOpen
+                                } else {
+                                    Icon::ImagePlus
+                                },
+                                if batch { "folder" } else { "photo.badge.plus" },
+                            )
+                            .press(|s, _, cx| {
                                 s.pick(if s.batch { Pick::Folder } else { Pick::Images }, cx)
-                            })),
+                            }),
                     )
                     .child(
-                        t.button("try", false)
-                            .h(px(34.))
-                            .child("Try sample")
-                            .on_click(click(cx, |s, _, cx| s.use_sample(cx))),
+                        Widgets::new(t, cx)
+                            .on(t.pane)
+                            .button("try", "Try sample", 114.)
+                            .height(34.)
+                            .press(|s, _, cx| s.use_sample(cx)),
                     ),
             )
     }

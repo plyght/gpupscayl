@@ -1,8 +1,4 @@
-use super::{
-    browser::overlay,
-    controls::{model_icon, text_toggle},
-    *,
-};
+use super::{browser::overlay, controls::model_icon, *};
 use crate::prefs::Appearance;
 use gpui::{ClipboardItem, Div, FontWeight, Stateful};
 use upscayl_core::{Engine, Scale};
@@ -251,20 +247,21 @@ impl Studio {
                 row()
                     .gap(px(8.))
                     .child(
-                        t.button("copy-error", false)
-                            .child(t.glyph(Icon::Copy, 14.))
-                            .child("Copy details")
-                            .on_click(click(cx, move |s, _, cx| {
+                        Widgets::new(t, cx)
+                            .button("copy-error", "Copy details", 136.)
+                            .icon(Icon::Copy, "doc.on.doc")
+                            .press(move |s, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 s.sheet = None;
                                 s.toast("Details copied", cx);
-                            })),
+                            }),
                     )
                     .child(spacer())
                     .child(
-                        t.button("dismiss", true)
-                            .child("OK")
-                            .on_click(click(cx, |s, _, _| s.sheet = None)),
+                        Widgets::new(t, cx)
+                            .button("dismiss", "OK", 74.)
+                            .primary()
+                            .press(|s, _, _| s.sheet = None),
                     ),
             )
     }
@@ -289,15 +286,14 @@ impl Studio {
             .justify_end()
             .gap(px(8.))
             .child(
-                t.button("stay", false)
-                    .child("Keep working")
-                    .on_click(click(cx, |s, _, _| s.sheet = None)),
+                Widgets::new(t, cx)
+                    .button("stay", "Keep working", 132.)
+                    .press(|s, _, _| s.sheet = None),
             )
             .child(
-                t.button("quit", false)
-                    .text_color(t.bad)
-                    .child("Stop and quit")
-                    .on_click(click(cx, |s, _, cx| {
+                Widgets::new(t, cx)
+                    .button("quit", "Stop and quit", 132.)
+                    .press(|s, _, cx| {
                         s.sheet = None;
                         if s.running.is_some() {
                             s.quitting = true;
@@ -305,7 +301,7 @@ impl Studio {
                         } else {
                             cx.quit();
                         }
-                    })),
+                    }),
             );
         dialog(t, heading, 405., cx)
             .child(help(t, text).px(px(4.)))
@@ -371,16 +367,14 @@ impl Studio {
             )
             .child(t.divider())
             .child(
-                text_toggle(
-                    t,
-                    "remember",
-                    "Remember output folder",
-                    self.prefs.remember_output,
-                )
-                .px(px(6.))
-                .on_click(click(cx, |s, _, _| {
-                    s.prefs.remember_output = !s.prefs.remember_output
-                })),
+                Widgets::new(t, cx)
+                    .toggle(
+                        "remember",
+                        "Remember output folder",
+                        self.prefs.remember_output,
+                        |s, value| s.prefs.remember_output = value,
+                    )
+                    .px(px(6.)),
             )
     }
 
@@ -400,14 +394,12 @@ impl Studio {
             }))
         };
         dialog(t, "Custom size", 370., cx)
-            .child(
-                t.track()
-                    .children([(true, "Width"), (false, "Scale")].map(|(pixels, text)| {
-                        t.segment(text, input.pixels == pixels)
-                            .child(text)
-                            .on_click(click(cx, move |s, _, _| s.size_input(pixels)))
-                    })),
-            )
+            .child(Widgets::new(t, cx).segments(
+                "size-unit",
+                [(true, "Width"), (false, "Scale")],
+                input.pixels,
+                |s, pixels, _| s.size_input(pixels),
+            ))
             .child(
                 row()
                     .gap(px(12.))
@@ -451,15 +443,16 @@ impl Studio {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        t.button("cancel-size", false)
-                            .child("Cancel")
-                            .on_click(click(cx, |s, _, _| s.sheet = None)),
+                        Widgets::new(t, cx)
+                            .button("cancel-size", "Cancel", 91.)
+                            .press(|s, _, _| s.sheet = None),
                     )
                     .child(
-                        t.button("apply", true)
-                            .child("Apply")
-                            .when(!ok, |v| v.opacity(0.45).cursor_default())
-                            .on_click(click(cx, |s, _, _| s.apply_size())),
+                        Widgets::new(t, cx)
+                            .enabled(ok)
+                            .button("apply", "Apply", 87.)
+                            .primary()
+                            .press(|s, _, _| s.apply_size()),
                     ),
             )
     }
@@ -559,32 +552,32 @@ impl Studio {
                 .child(div().flex_1().child(t.meter(job.fraction())))
                 .child(t.small(format!("{:.0}%", job.fraction() * 100.)))
                 .child(
-                    t.button("cancel-install", false)
-                        .child("Stop")
-                        .on_click(click(cx, |s, _, cx| s.cancel(cx))),
+                    Widgets::new(t, cx)
+                        .button("cancel-install", "Stop", 80.)
+                        .press(|s, _, cx| s.cancel(cx)),
                 )
         } else {
             row()
                 .gap(px(7.))
                 .child(
-                    t.button("import-model", false)
-                        .child(t.glyph(Icon::Import, 15.))
-                        .child("Import PULSE…")
-                        .on_click(click(cx, |s, _, cx| s.pick(Pick::Models, cx))),
+                    Widgets::new(t, cx)
+                        .button("import-model", "Import PULSE…", 153.)
+                        .icon(Icon::Import, "square.and.arrow.down")
+                        .press(|s, _, cx| s.pick(Pick::Models, cx)),
                 )
                 .child(
-                    t.button("import-folder", false)
-                        .child(t.glyph(Icon::FolderPlus, 15.))
-                        .child("Add folder…")
-                        .on_click(click(cx, |s, _, cx| s.pick(Pick::ModelDir, cx))),
+                    Widgets::new(t, cx)
+                        .button("import-folder", "Add folder…", 141.)
+                        .icon(Icon::FolderPlus, "folder.badge.plus")
+                        .press(|s, _, cx| s.pick(Pick::ModelDir, cx)),
                 )
                 .child(spacer())
                 .when(!missing.is_empty(), |r| {
                     r.child(
-                        t.button("install-all", false)
-                            .child(t.glyph(Icon::Download, 15.))
-                            .child("Install all")
-                            .on_click(click(cx, move |s, _, cx| s.install(missing.clone(), cx))),
+                        Widgets::new(t, cx)
+                            .button("install-all", "Install all", 123.)
+                            .icon(Icon::Download, "arrow.down.circle")
+                            .press(move |s, _, cx| s.install(missing.clone(), cx)),
                     )
                 })
         };
@@ -628,72 +621,80 @@ impl Studio {
         .child(t.divider())
         .child(
             row().justify_end().child(
-                t.button("clear-recents", false)
-                    .child("Clear recent images")
-                    .on_click(click(cx, |s, _, _| {
+                Widgets::new(t, cx)
+                    .button("clear-recents", "Clear recent images", 174.)
+                    .press(|s, _, _| {
                         s.prefs.recent.clear();
                         s.sheet = None;
-                    })),
+                    }),
             ),
         )
     }
 
     fn general_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
         let p = &self.prefs;
+        let controls = Widgets::new(t, cx);
+        let lens =
+            t.track()
+                .w(px(242.))
+                .children(
+                    [(150, "Small"), (216, "Medium"), (316, "Large")].map(|(n, name)| {
+                        t.segment(name, p.lens_size == n)
+                            .child(name)
+                            .on_click(click(cx, move |s, _, _| s.prefs.lens_size = n))
+                    }),
+                );
+        #[cfg(target_os = "macos")]
+        let lens = row()
+            .w(px(242.))
+            .gap(px(12.))
+            .child(controls.appkit().slider(
+                "lens-size",
+                "Lens size",
+                96..=420,
+                p.lens_size as i32,
+                lens,
+                |s, v| s.prefs.lens_size = v as u32,
+            ))
+            .child(t.small(format!("{} px", p.lens_size)).w(px(48.)));
         content
             .child(
                 row().child("Appearance").child(spacer()).child(
-                    t.track().w(px(242.)).children(
-                        [
-                            (Appearance::System, "System"),
-                            (Appearance::Light, "Light"),
-                            (Appearance::Dark, "Dark"),
-                        ]
-                        .map(|(mode, name)| {
-                            t.segment(name, p.appearance == mode)
-                                .child(name)
-                                .on_click(click(cx, move |s, _, _| s.prefs.appearance = mode))
-                        }),
-                    ),
+                    controls
+                        .segments(
+                            "appearance",
+                            [
+                                (Appearance::System, "System"),
+                                (Appearance::Light, "Light"),
+                                (Appearance::Dark, "Dark"),
+                            ],
+                            p.appearance,
+                            |s, mode, _| s.prefs.appearance = mode,
+                        )
+                        .w(px(242.)),
                 ),
             )
             .child(t.divider())
-            .child(
-                text_toggle(t, "labels", "Show comparison labels", p.show_labels)
-                    .on_click(click(cx, |s, _, _| {
-                        s.prefs.show_labels = !s.prefs.show_labels
-                    })),
-            )
-            .child(
-                row()
-                    .child("Lens size")
-                    .child(spacer())
-                    .child(t.track().w(px(242.)).children(
-                        [(150, "Small"), (216, "Medium"), (316, "Large")].map(|(n, name)| {
-                            t.segment(name, p.lens_size == n)
-                                .child(name)
-                                .on_click(click(cx, move |s, _, _| s.prefs.lens_size = n))
-                        }),
-                    )),
-            )
+            .child(controls.toggle(
+                "labels",
+                "Show comparison labels",
+                p.show_labels,
+                |s, value| s.prefs.show_labels = value,
+            ))
+            .child(row().child("Lens size").child(spacer()).child(lens))
             .child(t.divider())
-            .child(
-                text_toggle(
-                    t,
-                    "notifications",
-                    "Notify when finished in background",
-                    p.notifications,
-                )
-                .on_click(click(cx, |s, _, _| {
-                    s.prefs.notifications = !s.prefs.notifications
-                })),
-            )
+            .child(controls.toggle(
+                "notifications",
+                "Notify when finished in background",
+                p.notifications,
+                |s, value| s.prefs.notifications = value,
+            ))
             .child(
                 row().mt(px(25.)).child(
-                    t.button("reset-prefs", false)
-                        .child("Restore defaults")
-                        .when(self.busy(), |v| v.opacity(0.50).cursor_default())
-                        .on_click(click(cx, |s, _, cx| {
+                    Widgets::new(t, cx)
+                        .enabled(!self.busy())
+                        .button("reset-prefs", "Restore defaults", 154.)
+                        .press(|s, _, cx| {
                             if s.busy() {
                                 return;
                             }
@@ -705,7 +706,7 @@ impl Studio {
                             s.sheet = None;
                             s.viewer.reset();
                             s.toast("Default settings restored", cx);
-                        })),
+                        }),
                 ),
             )
     }
@@ -810,39 +811,41 @@ impl Studio {
         } else {
             "Automatic uses the CPU on this device."
         };
-        let engine = t.track().w(px(257.)).children(engines.map(|engine| {
-            t.segment(engine.label(), p.options.engine == engine)
-                .child(engine.label())
-                .on_click(click(cx, move |s, _, _| {
+        let controls = Widgets::new(t, cx).enabled(!self.busy());
+        let engine = controls
+            .segments(
+                "engine",
+                engines.map(|e| (e, e.label())),
+                p.options.engine,
+                |s, engine, _| {
                     s.prefs.options.engine = engine;
                     if engine != Engine::Gpu {
                         s.prefs.options.adapter = None;
                     }
-                }))
-        }));
-        let tile_sizes = [(0, "Auto"), (64, "64"), (128, "128"), (256, "256")];
-        let tiles = t
-            .track()
-            .w(px(257.))
-            .children(tile_sizes.map(|(value, text)| {
-                t.segment(text, p.options.tile_size == value)
-                    .child(text)
-                    .on_click(click(cx, move |s, _, _| s.prefs.options.tile_size = value))
-            }));
-        let tta = text_toggle(t, "tta", "Test-time augmentation", p.options.tta)
-            .on_click(click(cx, |s, _, _| {
-                s.prefs.options.tta = !s.prefs.options.tta
-            }));
-        let directory = t
-            .button("open-cache", false)
-            .child(t.glyph(Icon::FolderOpen, 14.))
-            .child("Open folder")
-            .on_click(click(cx, |s, _, cx| {
-                match std::fs::create_dir_all(&s.paths.models) {
-                    Ok(()) => cx.open_with_system(&s.paths.models),
-                    Err(e) => s.error(e.to_string(), cx),
-                }
-            }));
+                },
+            )
+            .w(px(257.));
+        let tiles = controls
+            .segments(
+                "tile",
+                [(0, "Auto"), (64, "64"), (128, "128"), (256, "256")],
+                p.options.tile_size,
+                |s, value, _| s.prefs.options.tile_size = value,
+            )
+            .w(px(257.));
+        let tta = controls.toggle(
+            "tta",
+            "Test-time augmentation",
+            p.options.tta,
+            |s, value| s.prefs.options.tta = value,
+        );
+        let directory = controls
+            .button("open-cache", "Open folder", 136.)
+            .icon(Icon::FolderOpen, "folder")
+            .press(|s, _, cx| match std::fs::create_dir_all(&s.paths.models) {
+                Ok(()) => cx.open_with_system(&s.paths.models),
+                Err(e) => s.error(e.to_string(), cx),
+            });
         let tile_info =
             "Smaller tiles use less memory. Each engine limits the tile size to fit the model.";
         let tta_info =
@@ -874,35 +877,31 @@ impl Studio {
 
     fn output_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
         let p = &self.prefs;
-        let folder = text_toggle(
-            t,
+        let controls = Widgets::new(t, cx).enabled(!self.busy());
+        let folder = controls.toggle(
             "remember-output",
             "Remember output folder",
             p.remember_output,
-        )
-        .on_click(click(cx, |s, _, _| {
-            s.prefs.remember_output = !s.prefs.remember_output
-        }));
-        let recursive = text_toggle(t, "recursive", "Include subfolders in batches", p.recursive)
-            .on_click(click(cx, |s, _, _| s.prefs.recursive = !s.prefs.recursive));
-        let metadata = text_toggle(
-            t,
+            |s, value| s.prefs.remember_output = value,
+        );
+        let recursive = controls.toggle(
+            "recursive",
+            "Include subfolders in batches",
+            p.recursive,
+            |s, value| s.prefs.recursive = value,
+        );
+        let metadata = controls.toggle(
             "metadata",
             "Copy image metadata",
             p.options.copy_metadata,
-        )
-        .on_click(click(cx, |s, _, _| {
-            s.prefs.options.copy_metadata = !s.prefs.options.copy_metadata
-        }));
-        let overwrite = text_toggle(
-            t,
+            |s, value| s.prefs.options.copy_metadata = value,
+        );
+        let overwrite = controls.toggle(
             "overwrite",
             "Replace previous exports",
             p.options.overwrite,
-        )
-        .on_click(click(cx, |s, _, _| {
-            s.prefs.options.overwrite = !s.prefs.options.overwrite
-        }));
+            |s, value| s.prefs.options.overwrite = value,
+        );
         let metadata_info = "Keep supported EXIF and ICC data. EXIF may include the location where a photo was taken.";
         let overwrite_info = "Replace files with matching output names. Leave this off to save a numbered copy each time.";
         content
@@ -970,21 +969,21 @@ impl Studio {
                     row()
                         .gap(px(8.))
                         .child(
-                            t.button("copy-log", false)
-                                .child(t.glyph(Icon::Copy, 14.))
-                                .child("Copy log")
-                                .on_click(click(cx, |s, _, cx| {
+                            Widgets::new(t, cx)
+                                .button("copy-log", "Copy log", 121.)
+                                .icon(Icon::Copy, "doc.on.doc")
+                                .press(|s, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         s.activity.join("\n"),
                                     ));
                                     s.sheet = None;
                                     s.toast("Activity copied", cx);
-                                })),
+                                }),
                         )
                         .child(
-                            t.button("clear-log", false)
-                                .child("Clear")
-                                .on_click(click(cx, |s, _, _| s.activity.clear())),
+                            Widgets::new(t, cx)
+                                .button("clear-log", "Clear", 82.)
+                                .press(|s, _, _| s.activity.clear()),
                         ),
                 )
                 .children(self.activity.iter().rev().map(|line| {

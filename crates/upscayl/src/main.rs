@@ -13,8 +13,9 @@ use gpui::{
 };
 use gpui_platform::application;
 use prefs::Paths;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 use studio::Studio;
+use studio::performance::Session;
 
 fn opened_files(urls: Vec<String>) -> Vec<PathBuf> {
     urls.into_iter()
@@ -31,11 +32,17 @@ fn opened_files(urls: Vec<String>) -> Vec<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let launched = Instant::now();
     let args = cli::Cli::parse();
     let paths = Paths::new(args.models_dir)?;
     if let Some(command) = args.command {
-        return command.run(paths.models);
+        return command.run(paths, launched);
     }
+    open(paths, args.paths, None)
+}
+
+fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<()> {
+    let status = session.as_ref().map(Session::status);
     let app = application().with_assets(theme::Assets);
     let (incoming, requests) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
@@ -75,16 +82,15 @@ fn main() -> Result<()> {
             }),
             app_owns_titlebar_drag: true,
             window_decorations: Some(WindowDecorations::Client),
-            window_background: if cfg!(target_os = "macos") {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            },
+            window_background: WindowBackgroundAppearance::Opaque,
             app_id: Some("org.upscayl.GPUI".into()),
             ..Default::default()
         };
         if let Err(error) = cx.open_window(options, |window, cx| {
-            let studio = cx.new(|cx| Studio::new(paths, args.paths, requests, window, cx));
+            let studio = cx.new(|cx| Studio::new(paths, inputs, requests, window, cx));
+            if let Some(session) = session {
+                session.start(&studio, window, cx);
+            }
             window.focus(&studio.focus_handle(cx), cx);
             window.activate_window();
             studio
@@ -95,7 +101,7 @@ fn main() -> Result<()> {
         }
         cx.activate(true);
     });
-    Ok(())
+    status.map_or(Ok(()), |s| s.finish())
 }
 
 #[cfg(test)]

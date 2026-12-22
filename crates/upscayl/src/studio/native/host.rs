@@ -1,0 +1,452 @@
+use super::Control;
+use anyhow::{Context, Result};
+use async_channel::Sender;
+use gpui::{App, Hsla, NativeView, Window};
+use objc2::{
+    DefinedClass, MainThreadOnly, available, define_class, msg_send, rc::Retained, runtime::Sel,
+    sel,
+};
+use objc2_app_kit::{
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSBezelStyle, NSButton, NSButtonType, NSCellImagePosition, NSColor,
+    NSControl, NSControlSize, NSImage, NSSegmentDistribution, NSSegmentStyle,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSSwitch, NSTintProminence,
+};
+use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+};
+
+struct Events {
+    sender: Sender<i32>,
+    applying: Cell<bool>,
+    last: Cell<Option<i32>>,
+    pending: Cell<bool>,
+}
+
+impl Events {
+    fn new(sender: Sender<i32>) -> Self {
+        Self {
+            sender,
+            applying: Cell::new(false),
+            last: Cell::new(None),
+            pending: Cell::new(false),
+        }
+    }
+
+    fn synced(&self, value: Option<i32>) {
+        self.last.set(value);
+        self.pending.set(false);
+    }
+
+    fn changed(&self, value: i32) {
+        if self.last.get() != Some(value) {
+            self.selected(value);
+        }
+    }
+
+    fn selected(&self, value: i32) {
+        if !self.applying.get() {
+            self.pending.set(true);
+            if self.sender.try_send(value).is_ok() {
+                self.last.set(Some(value));
+            }
+        }
+    }
+
+    fn pressed(&self) {
+        if !self.applying.get() {
+            let _ = self.sender.try_send(1);
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "UpscaylGPUIControlTarget"]
+    #[ivars = Events]
+    struct Target;
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        #[unsafe(method(switchChanged:))]
+        fn switched(&self, sender: &NSSwitch) {
+            if sender.isEnabled() {
+                self.ivars().changed(i32::from(sender.state() == 1));
+            }
+        }
+
+        #[unsafe(method(sliderChanged:))]
+        fn slid(&self, sender: &NSSlider) {
+            if sender.isEnabled() {
+                self.ivars().changed(sender.doubleValue().round() as i32);
+            }
+        }
+
+        #[unsafe(method(segmentChanged:))]
+        fn selected(&self, sender: &NSSegmentedControl) {
+            let selected = sender.selectedSegment();
+            if sender.isEnabled() && selected >= 0 && selected < sender.segmentCount() {
+                self.ivars().selected(selected as i32);
+            }
+        }
+
+        #[unsafe(method(buttonPressed:))]
+        fn pressed(&self, sender: &NSButton) {
+            if sender.isEnabled() {
+                self.ivars().pressed();
+            }
+        }
+    }
+);
+
+impl Target {
+    fn with_sender(mtm: MainThreadMarker, sender: Sender<i32>) -> Retained<Self> {
+        let object = Self::alloc(mtm).set_ivars(Events::new(sender));
+        unsafe { msg_send![super(object), init] }
+    }
+}
+
+enum Widget {
+    Switch(Retained<NSSwitch>),
+    Slider(Retained<NSSlider>),
+    Button(Retained<NSButton>),
+    Segments(Retained<NSSegmentedControl>),
+}
+
+impl Widget {
+    fn new(spec: &Control, mtm: MainThreadMarker) -> (Self, Sel) {
+        match spec {
+            Control::Switch { .. } => {
+                let switch = NSSwitch::new(mtm);
+                switch.setControlSize(NSControlSize::Small);
+                (Self::Switch(switch), sel!(switchChanged:))
+            }
+            Control::Slider { .. } => {
+                let slider = NSSlider::new(mtm);
+                slider.setVertical(false);
+                slider.setContinuous(true);
+                slider.setAltIncrementValue(1.);
+                (Self::Slider(slider), sel!(sliderChanged:))
+            }
+            Control::Button { .. } => {
+                let button = NSButton::new(mtm);
+                button.setButtonType(NSButtonType::MomentaryPushIn);
+                button.setBordered(true);
+                button.setBezelStyle(if available!(macos = 26.0) {
+                    NSBezelStyle::Glass
+                } else {
+                    NSBezelStyle::Push
+                });
+                (Self::Button(button), sel!(buttonPressed:))
+            }
+            Control::Segments { .. } => {
+                let segments = NSSegmentedControl::new(mtm);
+                segments.setTrackingMode(NSSegmentSwitchTracking::SelectOne);
+                segments.setSegmentStyle(NSSegmentStyle::Rounded);
+                segments.setSegmentDistribution(NSSegmentDistribution::FillProportionally);
+                (Self::Segments(segments), sel!(segmentChanged:))
+            }
+        }
+    }
+
+    fn control(&self) -> &NSControl {
+        match self {
+            Self::Switch(v) => v,
+            Self::Slider(v) => v,
+            Self::Button(v) => v,
+            Self::Segments(v) => v,
+        }
+    }
+
+    fn theme(&self, light: bool, background: Hsla) {
+        let name = unsafe {
+            if light {
+                NSAppearanceNameAqua
+            } else {
+                NSAppearanceNameDarkAqua
+            }
+        };
+        let control = self.control();
+        control.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+        if let Some(layer) = control.layer() {
+            let rgb = background.to_rgb();
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+                rgb.r.into(),
+                rgb.g.into(),
+                rgb.b.into(),
+                1.,
+            );
+            layer.setBackgroundColor(Some(&color.CGColor()));
+        }
+    }
+
+    fn apply(&self, previous: Option<&Control>, spec: &Control, events: &Events) {
+        events.applying.set(true);
+        let control = self.control();
+        let enabled = match spec {
+            Control::Switch { enabled, .. }
+            | Control::Button { enabled, .. }
+            | Control::Segments { enabled, .. } => *enabled,
+            Control::Slider {
+                min, max, enabled, ..
+            } => *enabled && min < max,
+        };
+        if control.isEnabled() != enabled {
+            control.setEnabled(enabled);
+        }
+        match (self, spec) {
+            (Self::Switch(v), Control::Switch { label, on, .. }) => {
+                if !matches!(previous, Some(Control::Switch { label: old, .. }) if old == label) {
+                    v.setAccessibilityLabel(Some(&NSString::from_str(label)));
+                }
+                if (v.state() == 1) != *on {
+                    v.setState(isize::from(*on));
+                }
+                events.synced(Some(i32::from(*on)));
+            }
+            (
+                Self::Slider(v),
+                Control::Slider {
+                    label,
+                    min,
+                    max,
+                    value,
+                    ..
+                },
+            ) => {
+                if !matches!(previous, Some(Control::Slider { label: old, .. }) if old == label) {
+                    v.setAccessibilityLabel(Some(&NSString::from_str(label)));
+                }
+                let high = (*max).max(*min);
+                let value = (*value).clamp(*min, high);
+                if !matches!(previous, Some(Control::Slider { min: a, max: b, .. }) if a == min && b == max)
+                {
+                    let (min, max) = (f64::from(*min), f64::from(high));
+                    let old_max = v.maxValue();
+                    if old_max < min {
+                        v.setMaxValue(max);
+                    }
+                    if v.minValue() != min {
+                        v.setMinValue(min);
+                    }
+                    if old_max >= min && old_max != max {
+                        v.setMaxValue(max);
+                    }
+                }
+                if v.doubleValue().round() as i32 == value {
+                    events.synced(Some(value));
+                } else if v.isHighlighted() && enabled {
+                    events.pending.set(true);
+                } else {
+                    v.setDoubleValue(value.into());
+                    events.synced(Some(value));
+                }
+            }
+            (
+                Self::Segments(v),
+                Control::Segments {
+                    labels, selected, ..
+                },
+            ) => {
+                let old = match previous {
+                    Some(Control::Segments { labels, .. }) => labels.as_slice(),
+                    _ => &[],
+                };
+                if v.segmentCount() != labels.len() as isize {
+                    v.setSegmentCount(labels.len() as isize);
+                }
+                for (index, label) in labels.iter().enumerate() {
+                    if old.get(index) != Some(label) {
+                        v.setLabel_forSegment(&NSString::from_str(label), index as isize);
+                    }
+                }
+                let index = selected.filter(|&i| i < labels.len());
+                let current = v.selectedSegment();
+                if let Some(index) = index {
+                    if current != index as isize {
+                        v.setSelectedSegment(index as isize);
+                    }
+                } else if (0..labels.len() as isize).contains(&current) {
+                    v.setSelected_forSegment(false, current);
+                }
+                events.synced(index.map(|i| i as i32));
+            }
+            (
+                Self::Button(v),
+                Control::Button {
+                    title,
+                    symbol,
+                    primary,
+                    ..
+                },
+            ) => {
+                if !matches!(previous, Some(Control::Button { title: old, .. }) if old == title) {
+                    v.setTitle(&NSString::from_str(title));
+                }
+                if !matches!(previous, Some(Control::Button { symbol: old, title: text, .. }) if old == symbol && text.is_empty() == title.is_empty())
+                {
+                    let image = symbol.and_then(|s| {
+                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                            &NSString::from_str(s),
+                            None,
+                        )
+                    });
+                    v.setImage(image.as_deref());
+                    v.setImagePosition(if image.is_none() {
+                        NSCellImagePosition::NoImage
+                    } else if title.is_empty() {
+                        NSCellImagePosition::ImageOnly
+                    } else {
+                        NSCellImagePosition::ImageLeading
+                    });
+                }
+                if !matches!(previous, Some(Control::Button { primary: old, .. }) if old == primary)
+                {
+                    v.setControlSize(if *primary {
+                        NSControlSize::Large
+                    } else {
+                        NSControlSize::Regular
+                    });
+                    if available!(macos = 26.0) {
+                        v.setTintProminence(if *primary {
+                            NSTintProminence::Primary
+                        } else {
+                            NSTintProminence::Automatic
+                        });
+                    } else {
+                        v.setBezelColor(primary.then(NSColor::controlAccentColor).as_deref());
+                    }
+                }
+            }
+            _ => debug_assert!(false, "Changing control type requires a new native host"),
+        }
+        events.applying.set(false);
+    }
+}
+
+pub(super) struct Host {
+    widget: Widget,
+    target: Retained<Target>,
+    view: NativeView,
+    previous: RefCell<Control>,
+    theme: Cell<(bool, Hsla)>,
+}
+
+impl Host {
+    pub(super) fn new(
+        spec: &Control,
+        light: bool,
+        background: Hsla,
+        sender: Sender<i32>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self> {
+        let mtm = MainThreadMarker::new().context("AppKit controls require the main thread")?;
+        let (widget, action) = Widget::new(spec, mtm);
+        let target = Target::with_sender(mtm, sender);
+        let control = widget.control();
+        control.setWantsLayer(true);
+        widget.apply(None, spec, target.ivars());
+        let view = unsafe { NativeView::new(NonNull::from(control).cast(), window, cx) }?;
+        widget.theme(light, background);
+        view.set_background(background, cx);
+        unsafe {
+            control.setTarget(Some(&target));
+            control.setAction(Some(action));
+        }
+        Ok(Self {
+            widget,
+            target,
+            view,
+            previous: RefCell::new(spec.clone()),
+            theme: Cell::new((light, background)),
+        })
+    }
+
+    pub(super) fn sync(&self, spec: &Control, light: bool, background: Hsla) {
+        if self.theme.get() != (light, background) {
+            self.widget.theme(light, background);
+            self.theme.set((light, background));
+        }
+        let mut previous = self.previous.borrow_mut();
+        let events = self.target.ivars();
+        let changed = *previous != *spec;
+        if changed || events.pending.get() {
+            self.widget.apply(Some(&previous), spec, events);
+        }
+        if changed {
+            previous.clone_from(spec);
+        }
+    }
+
+    pub(super) fn view(&self) -> NativeView {
+        self.view.clone()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe {
+            self.widget.control().setAction(None);
+            self.widget.control().setTarget(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Events;
+
+    #[test]
+    fn continuous_values_only_send_distinct_steps() {
+        let (tx, rx) = async_channel::unbounded();
+        let events = Events::new(tx);
+        events.synced(Some(64));
+        for value in [64, 65, 65, 66, 65, 65] {
+            events.changed(value);
+        }
+        assert_eq!(rx.try_recv(), Ok(65));
+        assert_eq!(rx.try_recv(), Ok(66));
+        assert_eq!(rx.try_recv(), Ok(65));
+        assert!(rx.is_empty());
+        assert!(events.pending.get());
+    }
+
+    #[test]
+    fn cancelled_selection_can_be_reopened() {
+        let (tx, rx) = async_channel::unbounded();
+        let events = Events::new(tx);
+        events.synced(Some(0));
+        events.selected(4);
+        assert_eq!(rx.try_recv(), Ok(4));
+        assert!(events.pending.get());
+        events.synced(Some(0));
+        assert!(!events.pending.get());
+        events.selected(4);
+        assert_eq!(rx.try_recv(), Ok(4));
+        events.synced(Some(4));
+        events.selected(4);
+        assert_eq!(rx.try_recv(), Ok(4));
+    }
+
+    #[test]
+    fn syncing_skips_actions_and_preserves_subsequent_clicks() {
+        let (tx, rx) = async_channel::unbounded();
+        let events = Events::new(tx);
+        events.applying.set(true);
+        events.changed(1);
+        events.selected(2);
+        events.pressed();
+        assert!(rx.is_empty());
+        assert!(!events.pending.get());
+        events.applying.set(false);
+        events.pressed();
+        events.pressed();
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(rx.try_recv(), Ok(1));
+    }
+}

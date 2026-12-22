@@ -63,7 +63,27 @@ jobs:
           exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
           "$exe" models --download all
           "$exe" benchmark --model clean --engine coreml
+      - name: Profile the window and capture native controls
+        timeout-minutes: 5
+        run: |
+          set -eo pipefail
+          mkdir -p target/profile
+          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
+          "$exe" profile-ui --frames 180 --screenshots target/profile --report target/profile/metrics.json 2>&1 | tee target/profile/session.log
+          test -s target/profile/metrics.json
+          for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side; do
+            test -s "target/profile/$scene.png"
+            sips -g pixelWidth -g pixelHeight "target/profile/$scene.png"
+          done
+      - name: Upload screenshots and measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Upscayl-macOS-${{ matrix.os }}-screenshots
+          path: target/profile/
+          if-no-files-found: warn
       - name: Check source and run native tests
+        if: success() || failure()
         run: |
           cargo format
           cargo typecheck

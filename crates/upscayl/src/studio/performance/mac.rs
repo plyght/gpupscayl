@@ -1,0 +1,216 @@
+use anyhow::{Context, Result, bail, ensure};
+use block2::RcBlock;
+use objc2::{AnyThread, MainThreadMarker, available};
+use objc2_app_kit::NSView;
+use objc2_core_foundation::{CFMutableData, CFString};
+use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess};
+use objc2_foundation::NSError;
+use objc2_image_io::CGImageDestination;
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::Command,
+    sync::mpsc::{self, Sender},
+    time::Duration,
+};
+
+pub(super) fn capture(
+    window: &gpui::Window,
+    destination: &Path,
+) -> impl Future<Output = Result<()>> + 'static + use<> {
+    let id = window_id(window);
+    let destination = destination.to_owned();
+    async move {
+        let id = id?;
+        let (send, receive) = async_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("Window capture".into())
+            .spawn(move || {
+                let result = objc2::rc::autoreleasepool(|_| save(id, &destination));
+                let _ = send.try_send(result);
+            })?;
+        receive
+            .recv()
+            .await
+            .context("Window capture worker stopped")?
+    }
+}
+
+fn window_id(window: &gpui::Window) -> Result<u32> {
+    MainThreadMarker::new().context("AppKit window capture requires the main thread")?;
+    let handle = HasWindowHandle::window_handle(window).map_err(anyhow::Error::msg)?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        bail!("Missing AppKit window");
+    };
+    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    let native = view.window().context("View is detached from its window")?;
+    let id = u32::try_from(native.windowNumber())?;
+    ensure!(native.isVisible() && id > 0, "Window is not visible");
+    Ok(id)
+}
+
+fn save(id: u32, destination: &Path) -> Result<()> {
+    let bytes = capture_process_window(id).or_else(|error| {
+        if !CGPreflightScreenCaptureAccess() {
+            return Err(error);
+        }
+        capture_number(id).with_context(|| format!("ScreenCaptureKit failed ({error:#})"))
+    })?;
+    let destination = std::path::absolute(destination)?;
+    let folder = destination.parent().context("Missing screenshot folder")?;
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(&bytes)?;
+    file.persist(&destination)?;
+    Ok(())
+}
+
+fn capture_process_window(id: u32) -> Result<Vec<u8>> {
+    ensure!(
+        available!(macos = 14.4),
+        "Current-process capture requires macOS 14.4"
+    );
+    let (send, receive) = mpsc::channel();
+    let callback = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            let result = unsafe {
+                with_reply(content, error, |content| {
+                    capture_filtered(content, id, send.clone())
+                })
+            };
+            if let Err(error) = result {
+                let _ = send.send(Err(error));
+            }
+        },
+    );
+    unsafe {
+        SCShareableContent::getCurrentProcessShareableContentWithCompletionHandler(&callback);
+    }
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .context("No ScreenCaptureKit reply")?
+        .and_then(validate)
+}
+
+unsafe fn with_reply<T, U>(
+    value: *mut T,
+    error: *mut NSError,
+    process: impl FnOnce(&T) -> Result<U>,
+) -> Result<U> {
+    if let Some(error) = unsafe { error.as_ref() } {
+        bail!("Window capture failed. {error}");
+    }
+    process(unsafe { value.as_ref() }.context("Window capture returned no data")?)
+}
+
+fn capture_filtered(
+    content: &SCShareableContent,
+    id: u32,
+    send: Sender<Result<Vec<u8>>>,
+) -> Result<()> {
+    let target = unsafe { content.windows() }
+        .to_vec()
+        .into_iter()
+        .find(|window| unsafe { window.windowID() == id })
+        .context("The app window is unavailable to ScreenCaptureKit")?;
+    let filter = unsafe {
+        SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &target)
+    };
+    let size = unsafe { filter.contentRect() }.size;
+    let scale = f64::from(unsafe { filter.pointPixelScale() });
+    let width = (size.width * scale).round() as usize;
+    let height = (size.height * scale).round() as usize;
+    ensure!(
+        width > 0 && height > 0 && width.saturating_mul(height) <= 100_000_000,
+        "Invalid capture size"
+    );
+    let config = unsafe { SCStreamConfiguration::new() };
+    let callback = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+        let _ = send.send(unsafe { with_reply(image, error, encode) });
+    });
+    unsafe {
+        config.setWidth(width);
+        config.setHeight(height);
+        config.setIgnoreShadowsSingleWindow(true);
+        config.setShowsCursor(false);
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+            &filter,
+            &config,
+            Some(&callback),
+        );
+    }
+    Ok(())
+}
+
+fn encode(image: &CGImage) -> Result<Vec<u8>> {
+    let data = CFMutableData::new(None, 0).context("Could not allocate screenshot buffer")?;
+    let kind = CFString::from_static_str("public.png");
+    let writer = unsafe { CGImageDestination::with_data(&data, &kind, 1, None) }
+        .context("ImageIO PNG encoder is unavailable")?;
+    unsafe { writer.add_image(image, None) };
+    ensure!(unsafe { writer.finalize() }, "PNG encoding failed");
+    Ok(data.to_vec())
+}
+
+fn capture_number(id: u32) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("window.png");
+    let output = Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-o", "-t", "png"])
+        .arg(format!("-l{id}"))
+        .arg(&path)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "Window-only screencapture failed. {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    validate(fs::read(path)?)
+}
+
+fn validate(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.into_rgba8();
+    let mut pixels = image
+        .rows()
+        .skip(image.height() as usize / 8)
+        .take(image.height() as usize * 3 / 4)
+        .flatten()
+        .filter(|pixel| pixel[3] == 255);
+    let first = pixels.next().context("Transparent window capture")?;
+    ensure!(
+        pixels.any(|pixel| (0..3).any(|i| pixel[i].abs_diff(first[i]) > 16)),
+        "Blank window capture"
+    );
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn png(image: &RgbaImage) -> Vec<u8> {
+        let mut data = Cursor::new(Vec::new());
+        image.write_to(&mut data, image::ImageFormat::Png).unwrap();
+        data.into_inner()
+    }
+
+    #[test]
+    fn rejects_missing_content_below_titlebar() {
+        assert!(validate(Vec::new()).is_err());
+        assert!(validate(png(&RgbaImage::new(128, 128))).is_err());
+        let mut window = RgbaImage::from_pixel(128, 128, Rgba([24, 24, 24, 255]));
+        let white = Rgba([255; 4]);
+        window.put_pixel(30, 5, white);
+        assert!(validate(png(&window)).is_err());
+        window.put_pixel(30, 50, white);
+        let output = png(&window);
+        assert_eq!(validate(output.clone()).unwrap(), output);
+    }
+}
