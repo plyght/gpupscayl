@@ -9,10 +9,11 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
 use objc2_image_io::{
-    CGImageSource, kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
-    kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
-    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldAllowFloat,
-    kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
+    CGImageSource, kCGImagePropertyColorModel, kCGImagePropertyColorModelRGB,
+    kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
+    kCGImagePropertyPixelWidth, kCGImagePropertyProfileName,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceShouldAllowFloat, kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
 };
 use std::path::Path;
 
@@ -40,6 +41,33 @@ fn source(path: &Path) -> Result<CFRetained<CGImageSource>> {
         .context("ImageIO cannot open this photo on this version of macOS")
 }
 
+#[cfg(target_arch = "aarch64")]
+pub(super) fn jpeg_preview(
+    path: &Path,
+    size: (u32, u32),
+    orientation: Orientation,
+    target: (u32, u32),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<DynamicImage> {
+    use objc2_image_io::CGImageSourceStatus;
+    super::check_cancel(cancel)?;
+    let source = source(path)?;
+    let kind = unsafe { source.r#type() }.context("Unknown image type")?;
+    ensure!(
+        kind.to_string() == "public.jpeg" && unsafe { source.count() } == 1,
+        "Expected a single JPEG photo"
+    );
+    let photo = Photo::from_source(source.clone(), Some(orientation))?;
+    ensure!(photo.size == size, "JPEG dimensions changed");
+    super::check_cancel(cancel)?;
+    let image = photo.pixels(target.0, target.1)?;
+    ensure!(
+        unsafe { source.status_at_index(0) } == CGImageSourceStatus::StatusComplete,
+        "Incomplete JPEG"
+    );
+    Ok(image)
+}
+
 impl Photo {
     pub fn open(path: &Path) -> Result<Self> {
         let source = source(path)?;
@@ -56,10 +84,13 @@ impl Photo {
             ),
             "Expected a HEIC, HEIF or AVIF photo"
         );
-        Self::from_source(source)
+        Self::from_source(source, None)
     }
 
-    fn from_source(source: CFRetained<CGImageSource>) -> Result<Self> {
+    fn from_source(
+        source: CFRetained<CGImageSource>,
+        jpeg_orientation: Option<Orientation>,
+    ) -> Result<Self> {
         let count = unsafe { source.count() };
         ensure!(count > 0, "Photo contains no images");
         let index = unsafe { source.primary_image_index() };
@@ -82,6 +113,22 @@ impl Photo {
             .and_then(|value| u8::try_from(value).ok())
             .and_then(Orientation::from_exif)
             .unwrap_or(Orientation::NoTransforms);
+        if let Some(expected) = jpeg_orientation {
+            let model = properties.get(unsafe { kCGImagePropertyColorModel });
+            let profile = properties.get(unsafe { kCGImagePropertyProfileName });
+            ensure!(
+                orientation == expected
+                    && depth == 8
+                    && model
+                        .as_deref()
+                        .and_then(|value| value.downcast_ref::<CFString>())
+                        == Some(unsafe { kCGImagePropertyColorModelRGB })
+                    && profile.is_none_or(|value| value
+                        .downcast_ref::<CFString>()
+                        .is_some_and(|name| name.to_string().starts_with("sRGB"))),
+                "Unexpected JPEG orientation or color space"
+            );
+        }
         Ok(Self {
             source,
             index,
@@ -166,6 +213,8 @@ fn draw(image: &CGImage, width: u32, height: u32) -> Result<RgbaImage> {
 mod tests {
     use super::*;
     use crate::files::{Metadata, decode, inspect, preview, tests::orientation_tag};
+    #[cfg(target_arch = "aarch64")]
+    use image::GenericImageView;
     use image::{ImageEncoder, Rgb, RgbImage, Rgba, codecs::jpeg::JpegEncoder};
     use objc2_image_io::CGImageDestination;
     use std::fs::File;
@@ -181,6 +230,88 @@ mod tests {
         })
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn image_io_reduces_a_large_jpeg_before_applying_orientation() -> Result<()> {
+        use crate::files::{UNINTERRUPTED, preview_with_info, resize};
+        use std::time::Instant;
+
+        let dir = tempdir()?;
+        let path = dir.path().join("portrait.jpg");
+        let mut jpeg = JpegEncoder::new_with_quality(File::create(&path)?, 94);
+        jpeg.set_exif_metadata(orientation_tag(6))?;
+        RgbImage::from_fn(3840, 2160, |x, y| {
+            let midtone = ((x + y * 3) % 176 + 40) as u8;
+            if x < 1920 {
+                Rgb([240, midtone, 12])
+            } else {
+                Rgb([9, midtone, 246])
+            }
+        })
+        .write_with_encoder(jpeg)?;
+
+        let start = Instant::now();
+        let small = preview_with_info(&path, 2560, &UNINTERRUPTED)?;
+        let elapsed = start.elapsed();
+        let size = (2160, 3840);
+        let target = (1440, 2560);
+        assert_eq!(small.size, size);
+        assert_eq!(small.bytes, path.metadata()?.len());
+        assert_eq!(small.image.dimensions(), target);
+        let pixels = small.image.as_rgb8().unwrap();
+        assert!(pixels.get_pixel(720, 640)[0] > 200);
+        assert!(pixels.get_pixel(720, 1920)[2] > 200);
+        let direct = jpeg_preview(&path, size, Orientation::Rotate90, target, &UNINTERRUPTED)?;
+        assert!(small.image == direct);
+        drop(direct);
+        let start = Instant::now();
+        let full = decode(&path)?;
+        assert_eq!(full.dimensions(), size);
+        let scaled = resize(&full, target.0, target.1)?;
+        let reference = start.elapsed();
+        assert_eq!(scaled.dimensions(), target);
+        eprintln!(
+            "3840 × 2160 JPEG to 2560 px took {elapsed:?} via ImageIO and {reference:?} via full decode and resize"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn jpeg_preview_keeps_the_original_stream_when_native_headers_change() -> Result<()> {
+        use crate::files::{UNINTERRUPTED, open};
+
+        let dir = tempdir()?;
+        let path = dir.path().join("selection.jpg");
+        let old = dir.path().join("previous.jpg");
+        let write = |tag, color| -> Result<()> {
+            let mut jpeg = JpegEncoder::new(File::create(&path)?);
+            jpeg.set_exif_metadata(orientation_tag(tag))?;
+            RgbImage::from_pixel(2048, 1024, color).write_with_encoder(jpeg)?;
+            Ok(())
+        };
+        write(1, Rgb([241, 9, 8]))?;
+        let (mut decoder, bytes) = open(&path, &UNINTERRUPTED)?;
+        assert!(decoder.can_thumbnail_jpeg(512, bytes));
+        std::fs::rename(&path, old)?;
+        write(3, Rgb([7, 8, 252]))?;
+        assert!(
+            jpeg_preview(
+                &path,
+                (2048, 1024),
+                Orientation::NoTransforms,
+                (512, 256),
+                &UNINTERRUPTED
+            )
+            .is_err()
+        );
+        let fallback = decoder.read(&path, bytes, Some(512), &UNINTERRUPTED)?;
+        assert_eq!(fallback.image.dimensions(), (512, 256));
+        let pixel = fallback.image.as_rgb8().unwrap().get_pixel(100, 100);
+        assert!(pixel[0] > 200 && pixel[2] < 50);
+        Ok(())
+    }
+
     #[test]
     fn image_io_applies_exif_once_to_full_photo_and_preview() -> Result<()> {
         let dir = tempdir()?;
@@ -189,7 +320,7 @@ mod tests {
         jpeg.set_exif_metadata(orientation_tag(6))?;
         DynamicImage::ImageRgb8(stripes()).write_with_encoder(jpeg)?;
         for (w, h) in [(64, 128), (16, 32)] {
-            let photo = Photo::from_source(source(&path)?)?;
+            let photo = Photo::from_source(source(&path)?, None)?;
             assert_eq!(photo.size, (64, 128));
             let rgb = photo.pixels(w, h)?.into_rgb8();
             assert_eq!(rgb.dimensions(), (w, h));
@@ -211,7 +342,7 @@ mod tests {
             }
         });
         pixels.save(&path)?;
-        let photo = Photo::from_source(source(&path)?)?;
+        let photo = Photo::from_source(source(&path)?, None)?;
         let rgba = photo.pixels(32, 16)?.into_rgba8();
         assert_eq!(rgba.get_pixel(16, 4).0, [255, 0, 0, 128]);
         assert_eq!(rgba.get_pixel(16, 12).0, [0, 255, 0, 255]);

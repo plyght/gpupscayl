@@ -202,6 +202,82 @@ impl<D: ImageDecoder> Decoder<'_, D> {
         }
     }
 
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    fn can_thumbnail_jpeg(&mut self, edge: u32, bytes: u64) -> bool {
+        let (width, height) = self.dimensions();
+        let Self::Jpeg(jpeg) = self else {
+            return false;
+        };
+        if edge >= width.max(height)
+            || u64::from(width) * u64::from(height) < 2_000_000
+            || !matches!(
+                jpeg.input_colorspace(),
+                Some(ColorSpace::RGB | ColorSpace::YCbCr)
+            )
+            || jpeg.icc_profile().is_some()
+        {
+            return false;
+        }
+        let Some(info) = jpeg.info() else {
+            return false;
+        };
+        let baseline = zune_jpeg::ImageInfo::default().sof;
+        if info.sof != baseline
+            || info.pixel_density != 8
+            || info.components != 3
+            || !info.gain_map_info.is_empty()
+            || info.multi_picture_information.is_some()
+        {
+            return false;
+        }
+        let reader = jpeg.inner_reader();
+        let Ok(start) = reader.position() else {
+            return false;
+        };
+        let Some(offset) = bytes.checked_sub(start + 2) else {
+            return false;
+        };
+        matches!(reader.peek_at(offset as usize, 2), Ok([0xff, 0xd9]))
+    }
+
+    fn read(
+        mut self,
+        path: &Path,
+        bytes: u64,
+        max_edge: Option<u32>,
+        cancel: &AtomicBool,
+    ) -> Result<Preview> {
+        let orientation = self.orientation()?;
+        let size = oriented_size(self.dimensions(), orientation);
+        let (width, height) = fit(self.dimensions(), max_edge);
+        check_cancel(cancel)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(edge) = max_edge
+            && self.can_thumbnail_jpeg(edge, bytes)
+        {
+            let target = oriented_size((width, height), orientation);
+            let native = apple::jpeg_preview(path, size, orientation, target, cancel);
+            check_cancel(cancel)?;
+            if let Ok(image) = native {
+                return Ok(Preview { image, size, bytes });
+            }
+        }
+        let mut image = self
+            .pixels(width, height)
+            .with_context(|| format!("Cannot decode {}", path.display()))?;
+        check_cancel(cancel)?;
+        if image.dimensions() != (width, height) {
+            image = if width.max(height) <= 128 {
+                resample(&image, width, height, &thumbnail_options())?
+            } else {
+                resize(&image, width, height)?
+            };
+            check_cancel(cancel)?;
+        }
+        image.apply_orientation(orientation);
+        Ok(Preview { image, size, bytes })
+    }
+
     fn pixels(self, width: u32, height: u32) -> Result<DynamicImage> {
         match self {
             Self::Other(decoder) => Ok(DynamicImage::from_decoder(decoder)?),
@@ -356,25 +432,8 @@ fn fit((w, h): (u32, u32), max_edge: Option<u32>) -> (u32, u32) {
 }
 
 fn read_image(path: &Path, max_edge: Option<u32>, cancel: &AtomicBool) -> Result<Preview> {
-    let (mut decoder, bytes) = open(path, cancel)?;
-    let orientation = decoder.orientation()?;
-    let size = oriented_size(decoder.dimensions(), orientation);
-    let (width, height) = fit(decoder.dimensions(), max_edge);
-    check_cancel(cancel)?;
-    let mut image = decoder
-        .pixels(width, height)
-        .with_context(|| format!("Cannot decode {}", path.display()))?;
-    check_cancel(cancel)?;
-    if image.dimensions() != (width, height) {
-        image = if width.max(height) <= 128 {
-            resample(&image, width, height, &thumbnail_options())?
-        } else {
-            resize(&image, width, height)?
-        };
-        check_cancel(cancel)?;
-    }
-    image.apply_orientation(orientation);
-    Ok(Preview { image, size, bytes })
+    let (decoder, bytes) = open(path, cancel)?;
+    decoder.read(path, bytes, max_edge, cancel)
 }
 
 pub fn preview(path: &Path, max_edge: u32) -> Result<RgbaImage> {
@@ -802,6 +861,50 @@ mod tests {
         assert!(preview(&path, 0).is_err());
         assert!(thumbnail(&image(), 0).is_err());
         assert_eq!(preview(&path, 1)?.dimensions(), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn native_jpeg_candidate_requires_an_intact_baseline_rgb_thumbnail() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("photo.jpeg");
+        let source = RgbImage::from_pixel(2048, 1024, Rgb([20, 125, 215]));
+        let mut data = Vec::new();
+        JpegEncoder::new(&mut data).encode_image(&source)?;
+        fs::write(&path, &data)?;
+        let (mut header, bytes) = open(&path, &UNINTERRUPTED)?;
+        assert!(!header.can_thumbnail_jpeg(2048, bytes));
+        assert!(!header.can_thumbnail_jpeg(2560, bytes));
+        assert!(header.can_thumbnail_jpeg(1024, bytes));
+        let pixels = header.pixels(1024, 512)?;
+        assert_eq!(pixels.dimensions(), (1024, 512));
+
+        let eligible = |data: &[u8]| -> Result<bool> {
+            fs::write(&path, data)?;
+            let (mut header, bytes) = open(&path, &UNINTERRUPTED)?;
+            Ok(header.can_thumbnail_jpeg(1024, bytes))
+        };
+        assert!(!eligible(&data[..data.len() - 2])?);
+        assert_eq!(preview(&path, 1024)?, pixels.into_rgba8());
+        let sof = data.windows(2).position(|b| b == [0xff, 0xc0]).unwrap();
+        data[sof + 1] = 0xc1;
+        assert!(!eligible(&data)?);
+        data[sof + 1] = 0xc0;
+        data[sof + 5..sof + 9].copy_from_slice(&[0x27, 0x10, 0x27, 0x11]);
+        assert!(eligible(&data).is_err());
+        assert!(preview(&path, 1024).is_err());
+
+        data.clear();
+        let mut jpeg = JpegEncoder::new(&mut data);
+        jpeg.set_icc_profile(moxcms::ColorProfile::new_srgb().encode()?)?;
+        jpeg.encode_image(&source)?;
+        assert!(!eligible(&data)?);
+        data.clear();
+        JpegEncoder::new(&mut data).encode_image(&image::GrayImage::new(2048, 1024))?;
+        assert!(!eligible(&data)?);
+        data.clear();
+        JpegEncoder::new(&mut data).encode_image(&RgbImage::new(1100, 550))?;
+        assert!(!eligible(&data)?);
         Ok(())
     }
 
