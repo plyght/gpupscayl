@@ -1,18 +1,21 @@
-use super::Control;
+use super::{Control, sheets::ZOOM_LEVELS};
 use anyhow::{Context, Result};
 use async_channel::Sender;
 use gpui::{App, Hsla, NativeView, Window};
 use objc2::{
-    DefinedClass, MainThreadOnly, available, define_class, msg_send, rc::Retained, runtime::Sel,
-    sel,
+    DefinedClass, MainThreadOnly, Message, available, define_class, msg_send, rc::Retained,
+    runtime::Sel, sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBezelStyle, NSButton, NSButtonType, NSCellImagePosition, NSColor,
-    NSControl, NSControlBorderShape, NSControlSize, NSImage, NSSegmentDistribution, NSSegmentStyle,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSSwitch, NSTintProminence,
+    NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSButtonType,
+    NSCellImagePosition, NSColor, NSControl, NSControlBorderShape, NSControlSize, NSImage,
+    NSPopUpButton, NSSegmentDistribution, NSSegmentStyle, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSSlider, NSSwitch, NSTintProminence, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 use std::{
     cell::{Cell, RefCell},
     ptr::NonNull,
@@ -100,6 +103,14 @@ define_class!(
                 self.ivars().pressed();
             }
         }
+
+        #[unsafe(method(zoomSelected:))]
+        fn zoom(&self, sender: &NSPopUpButton) {
+            let index = sender.indexOfSelectedItem();
+            if sender.isEnabled() && (0..sender.numberOfItems()).contains(&index) {
+                self.ivars().selected(index as i32);
+            }
+        }
     }
 );
 
@@ -114,7 +125,20 @@ enum Widget {
     Switch(Retained<NSSwitch>),
     Slider(Retained<NSSlider>),
     Button(Retained<NSButton>),
+    Zoom(Retained<NSPopUpButton>),
     Segments(Retained<NSSegmentedControl>),
+}
+
+impl Control {
+    pub(super) fn outset(&self) -> (f32, f32) {
+        match self {
+            Self::Button { .. } => (4., 5.),
+            Self::Tool { .. } => (0., 3.),
+            Self::Switch { .. } => (4., 1.),
+            Self::Slider { .. } => (2., 3.),
+            Self::Segments { .. } | Self::Zoom { .. } => (0., 0.),
+        }
+    }
 }
 
 impl Widget {
@@ -131,6 +155,24 @@ impl Widget {
                 slider.setContinuous(true);
                 slider.setAltIncrementValue(1.);
                 (Self::Slider(slider), sel!(sliderChanged:))
+            }
+            Control::Zoom { .. } => {
+                let zoom = NSPopUpButton::new(mtm);
+                zoom.setPullsDown(true);
+                zoom.setUsesItemFromMenu(false);
+                zoom.setBordered(false);
+                zoom.setControlSize(NSControlSize::Small);
+                zoom.setAutoenablesItems(false);
+                zoom.setAccessibilityLabel(Some(&NSString::from_str("Zoom")));
+                for percent in ZOOM_LEVELS {
+                    let label = if percent == 0 {
+                        "Fit image".to_owned()
+                    } else {
+                        format!("{percent}%")
+                    };
+                    zoom.addItemWithTitle(&NSString::from_str(&label));
+                }
+                (Self::Zoom(zoom), sel!(zoomSelected:))
             }
             Control::Button { .. } | Control::Tool { .. } => {
                 let button = NSButton::new(mtm);
@@ -170,11 +212,42 @@ impl Widget {
             Self::Switch(v) => v,
             Self::Slider(v) => v,
             Self::Button(v) => v,
+            Self::Zoom(v) => v,
             Self::Segments(v) => v,
         }
     }
 
-    fn theme(&self, light: bool, background: Hsla) {
+    fn container(&self, spec: &Control, mtm: MainThreadMarker) -> Retained<NSView> {
+        let (dx, dy) = spec.outset();
+        let control = self.control();
+        if dx == 0. && dy == 0. {
+            control.setWantsLayer(true);
+            let view: &NSView = control;
+            return view.retain();
+        }
+        let (x, y) = if matches!(spec, Control::Tool { .. }) {
+            (2., 5.)
+        } else {
+            (f64::from(dx), f64::from(dy))
+        };
+        let view = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::new(0., 0.), NSSize::new(128., 48.)),
+        );
+        view.setWantsLayer(true);
+        control.setFrame(NSRect::new(
+            NSPoint::new(x, y),
+            NSSize::new(128. - 2. * x, 48. - 2. * y),
+        ));
+        control.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        view.addSubview(control);
+        view
+    }
+
+    fn theme(&self, container: &NSView, light: bool, background: Hsla) {
         let name = unsafe {
             if light {
                 NSAppearanceNameAqua
@@ -184,7 +257,7 @@ impl Widget {
         };
         let control = self.control();
         control.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-        if let Some(layer) = control.layer() {
+        if let Some(layer) = container.layer() {
             let rgb = background.to_rgb();
             let color = NSColor::colorWithSRGBRed_green_blue_alpha(
                 rgb.r.into(),
@@ -201,6 +274,7 @@ impl Widget {
         let control = self.control();
         let enabled = match spec {
             Control::Switch { enabled, .. }
+            | Control::Zoom { enabled, .. }
             | Control::Button { enabled, .. }
             | Control::Tool { enabled, .. }
             | Control::Segments { enabled, .. } => *enabled,
@@ -212,6 +286,25 @@ impl Widget {
             control.setEnabled(enabled);
         }
         match (self, spec) {
+            (Self::Zoom(v), Control::Zoom { percent, .. }) => {
+                let label = percent.map_or_else(|| "Fit".into(), |p| format!("{p}%"));
+                v.setTitle(&NSString::from_str(&label));
+                let selected = ZOOM_LEVELS.iter().position(|&p| p == percent.unwrap_or(0));
+                let old = match previous {
+                    Some(Control::Zoom { percent, .. }) => {
+                        ZOOM_LEVELS.iter().position(|&p| p == percent.unwrap_or(0))
+                    }
+                    _ => None,
+                };
+                if old != selected {
+                    for index in old.into_iter().chain(selected) {
+                        if let Some(item) = v.itemAtIndex(index as isize) {
+                            item.setState(isize::from(Some(index) == selected));
+                        }
+                    }
+                }
+                events.synced(selected.map(|i| i as i32));
+            }
             (Self::Switch(v), Control::Switch { label, on, .. }) => {
                 if !matches!(previous, Some(Control::Switch { label: old, .. }) if old == label) {
                     v.setAccessibilityLabel(Some(&NSString::from_str(label)));
@@ -375,6 +468,7 @@ fn set_symbols(segments: &NSSegmentedControl, symbols: &[(&str, &str)]) {
 
 pub(super) struct Host {
     widget: Widget,
+    container: Retained<NSView>,
     target: Retained<Target>,
     view: NativeView,
     previous: RefCell<Control>,
@@ -396,7 +490,6 @@ impl Host {
         let target = Target::with_sender(mtm, sender);
         let control = widget.control();
         control.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
-        control.setWantsLayer(true);
         widget.apply(None, spec, target.ivars());
         if matches!(spec, Control::Tool { .. })
             && let Widget::Button(button) = &widget
@@ -418,8 +511,9 @@ impl Host {
                 _ => {}
             }
         }
-        let view = unsafe { NativeView::new(NonNull::from(control).cast(), window, cx) }?;
-        widget.theme(light, background);
+        let container = widget.container(spec, mtm);
+        let view = unsafe { NativeView::new(NonNull::from(&*container).cast(), window, cx) }?;
+        widget.theme(&container, light, background);
         view.set_background(background, cx);
         unsafe {
             control.setTarget(Some(&target));
@@ -427,6 +521,7 @@ impl Host {
         }
         Ok(Self {
             widget,
+            container,
             target,
             view,
             previous: RefCell::new(spec.clone()),
@@ -436,7 +531,7 @@ impl Host {
 
     pub(super) fn sync(&self, spec: &Control, light: bool, background: Hsla) {
         if self.theme.get() != (light, background) {
-            self.widget.theme(light, background);
+            self.widget.theme(&self.container, light, background);
             self.theme.set((light, background));
         }
         let mut previous = self.previous.borrow_mut();

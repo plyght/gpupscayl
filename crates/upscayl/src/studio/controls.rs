@@ -226,49 +226,67 @@ impl Studio {
                 ))
         } else {
             let batch = self.batch;
-            row()
-                .gap(px(6.))
+            let pick = move |s: &mut Studio, _: &mut Window, cx: &mut Context<Studio>| {
+                s.pick(if batch { Pick::Folder } else { Pick::Images }, cx)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let source = t
+                .field("open-source")
+                .flex_1()
+                .min_w_0()
+                .h(px(36.))
+                .child(t.glyph(
+                    if batch {
+                        Icon::FolderOpen
+                    } else {
+                        Icon::ImagePlus
+                    },
+                    16.,
+                ))
+                .child(label(
+                    if batch {
+                        "Select folder"
+                    } else {
+                        "Select image"
+                    },
+                    13.,
+                ))
+                .child(spacer())
                 .child(
-                    t.field("open-source")
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(36.))
-                        .child(t.glyph(
-                            if batch {
-                                Icon::FolderOpen
-                            } else {
-                                Icon::ImagePlus
-                            },
-                            16.,
-                        ))
-                        .child(label(
-                            if batch {
-                                "Select folder"
-                            } else {
-                                "Select image"
-                            },
-                            13.,
-                        ))
-                        .child(spacer())
-                        .child(
-                            t.small(if batch {
-                                format!("{MOD}⇧O")
-                            } else {
-                                format!("{MOD}O")
-                            })
-                            .text_size(px(11.)),
-                        )
-                        .on_click(click(cx, move |s, _, cx| {
-                            s.pick(if batch { Pick::Folder } else { Pick::Images }, cx)
-                        })),
+                    t.small(if batch {
+                        format!("{MOD}⇧O")
+                    } else {
+                        format!("{MOD}O")
+                    })
+                    .text_size(px(11.)),
                 )
-                .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
+                .on_click(click(cx, pick));
+            #[cfg(target_os = "macos")]
+            let source = {
+                let (label, icon, symbol) = if batch {
+                    ("Select folder…", Icon::FolderOpen, "folder")
+                } else {
+                    ("Select image…", Icon::ImagePlus, "photo.badge.plus")
+                };
+                div().flex_1().min_w_0().child(
+                    Widgets::new(t, cx)
+                        .on(t.paper)
+                        .enabled(!self.busy())
+                        .button("open-source", label, 0.)
+                        .height(34.)
+                        .icon(icon, symbol)
+                        .press(pick),
+                )
+            };
+            row().gap(px(6.)).child(source).child(
+                Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
                     "paste",
                     Icon::ClipboardPaste,
                     "clipboard",
                     format!("Paste  {MOD}V"),
                     |s, _, cx| s.paste(cx),
-                ))
+                ),
+            )
         }
     }
 
@@ -657,6 +675,20 @@ impl Studio {
                 .zoom
                 .map(|m| format!("{:.0}%", 100. * m))
                 .unwrap_or_else(|| "Fit".into());
+            let zoom_control = row()
+                .id("zoom")
+                .cursor_pointer()
+                .justify_center()
+                .min_w(px(41.))
+                .h(px(25.))
+                .rounded_full()
+                .gap(px(3.))
+                .hover(move |s| s.bg(t.ink(0.09)))
+                .child(label(zoom, 12.))
+                .child(t.glyph(Icon::ChevronDown, 11.))
+                .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Zoom)));
+            #[cfg(target_os = "macos")]
+            let zoom_control = tools.appkit().zoom(self.viewer.zoom, zoom_control);
             top = top.child(
                 row()
                     .gap(px(1.))
@@ -667,20 +699,7 @@ impl Studio {
                         "Zoom out  −",
                         |s, _, _| s.viewer.zoom_by(0.8),
                     ))
-                    .child(
-                        row()
-                            .id("zoom")
-                            .cursor_pointer()
-                            .justify_center()
-                            .min_w(px(41.))
-                            .h(px(25.))
-                            .rounded_full()
-                            .gap(px(3.))
-                            .hover(move |s| s.bg(t.ink(0.09)))
-                            .child(label(zoom, 12.))
-                            .child(t.glyph(Icon::ChevronDown, 11.))
-                            .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Zoom))),
-                    )
+                    .child(zoom_control)
                     .child(
                         tools.tool("zoom-in", Icon::Plus, "plus", "Zoom in  +", |s, _, _| {
                             s.viewer.zoom_by(1.25)

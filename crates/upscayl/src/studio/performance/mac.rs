@@ -3,12 +3,12 @@ use anyhow::{Context, Result, bail, ensure};
 use block2::RcBlock;
 use objc2::{AnyThread, available, rc::Retained};
 use objc2_app_kit::{
-    NSAccessibility, NSBezelStyle, NSButton, NSControl, NSSegmentedControl, NSSlider, NSSwitch,
-    NSView,
+    NSAccessibility, NSBezelStyle, NSButton, NSControl, NSPopUpButton, NSSegmentedControl,
+    NSSlider, NSSwitch, NSView,
 };
 use objc2_core_foundation::{CFMutableData, CFString};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess};
-use objc2_foundation::{NSError, NSString};
+use objc2_foundation::{NSError, NSPoint, NSString};
 use objc2_image_io::CGImageDestination;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
@@ -71,19 +71,53 @@ pub(super) enum Interaction {
     Toggle(bool),
     Slide(i32),
     Select(usize),
+    Zoom(usize),
 }
 
-pub(super) fn interact(window: &gpui::Window, id: &str, action: Interaction) -> Result<()> {
-    let root = native_window(window)?
-        .contentView()
-        .context("Missing content view")?;
-    let view = find_control(root, &NSString::from_str(id))
+pub(super) fn interact(
+    cx: &mut gpui::AsyncWindowContext,
+    id: &str,
+    action: Interaction,
+) -> Result<()> {
+    let window = cx.update(|window, _| native_window(window))??;
+    let root = window.contentView().context("Missing content view")?;
+    let view = find_control(root.clone(), &NSString::from_str(id))
         .with_context(|| format!("No visible AppKit control for {id}"))?;
     let control = view
         .downcast_ref::<NSControl>()
         .context("Expected NSControl")?;
     ensure!(control.isEnabled(), "Disabled control {id}");
+    let bounds = view.visibleRect();
+    ensure!(
+        bounds.size.width > 0. && bounds.size.height > 0.,
+        "Empty AppKit control {id}"
+    );
+    let center = NSPoint::new(
+        bounds.origin.x + bounds.size.width / 2.,
+        bounds.origin.y + bounds.size.height / 2.,
+    );
+    let parent = unsafe { root.superview() };
+    let position = view.convertPoint_toView(center, parent.as_deref());
+    let hit = root
+        .hitTest(position)
+        .with_context(|| format!("No pointer target for {id}"))?;
+    ensure!(
+        hit.isDescendantOf(&view),
+        "Pointer cannot reach AppKit control {id}, found {hit:?}"
+    );
     match action {
+        Interaction::Zoom(index) => {
+            let popup = view
+                .downcast_ref::<NSPopUpButton>()
+                .context("Expected NSPopUpButton")?;
+            ensure!(
+                popup.pullsDown()
+                    && !popup.usesItemFromMenu()
+                    && index < popup.numberOfItems() as usize,
+                "Invalid zoom menu"
+            );
+            popup.selectItemAtIndex(index as isize);
+        }
         Interaction::Press => {
             let button = view
                 .downcast_ref::<NSButton>()

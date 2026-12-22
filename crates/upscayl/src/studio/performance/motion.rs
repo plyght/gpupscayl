@@ -92,8 +92,17 @@ impl Gesture {
         studio.update(cx, |s, cx| s.finish_drag(cx));
         let elapsed = intervals.iter().sum::<Duration>();
         let rate = intervals.len() as f64 / elapsed.as_secs_f64();
+        let period = cx.update(|w, app| w.refresh_interval(app))?;
+        let long_intervals = period.map(|period| {
+            intervals
+                .iter()
+                .filter(|v| **v > period.mul_f64(1.5))
+                .count()
+        });
         Ok(json!({
             "callback_hz": (rate * 100.).round() / 100.,
+            "intervals_over_1_5_refresh_periods": long_intervals,
+            "meets_120hz_timing": meets_120hz(rate, &intervals, &paints),
             "callback_interval": stats(intervals)?,
             "scene_cpu": stats(paints)?,
         }))
@@ -138,6 +147,23 @@ impl Gesture {
     }
 }
 
+fn meets_120hz(rate: f64, intervals: &[Duration], paints: &[Duration]) -> bool {
+    let within = |times: &[Duration], periods: f64| {
+        times
+            .iter()
+            .filter(|t| t.as_secs_f64() > periods / 120.)
+            .count()
+            * 100
+            <= times.len()
+    };
+    rate.is_finite()
+        && rate >= 119.
+        && !intervals.is_empty()
+        && paints.len() * 100 >= intervals.len() * 99
+        && within(intervals, 1.5)
+        && within(paints, 1.)
+}
+
 struct Motion {
     studio: Entity<Studio>,
     gesture: Gesture,
@@ -171,5 +197,24 @@ impl Motion {
             });
             self.schedule(w);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_gate_requires_continuous_updates_and_accepts_minor_jitter() {
+        let mut frames = [Duration::from_micros(8340); 100];
+        let mut paints = [Duration::from_micros(900); 100];
+        assert!(!meets_120hz(60., &frames, &paints));
+        assert!(!meets_120hz(120., &frames, &paints[..95]));
+        assert!(meets_120hz(119.9, &frames, &paints));
+        paints[..2].fill(Duration::from_micros(8500));
+        assert!(!meets_120hz(120., &frames, &paints));
+        paints.fill(Duration::from_micros(900));
+        frames[..2].fill(Duration::from_millis(16));
+        assert!(!meets_120hz(120., &frames, &paints));
     }
 }

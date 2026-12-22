@@ -18,14 +18,19 @@ pub(crate) fn prepare_window(window: &Window) {
 pub(crate) fn prepare_metal(profiling: bool) {
     objc2::rc::autoreleasepool(|_| {
         let start = std::time::Instant::now();
-        if let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice()
-            && profiling
-        {
-            eprintln!(
-                "Metal device {} ready after {:.2} ms",
-                device.name(),
-                start.elapsed().as_secs_f64() * 1000.
-            );
+        let device = objc2_metal::MTLCopyAllDevices()
+            .iter()
+            .min_by_key(|d| (d.isRemovable(), !d.isLowPower()))
+            .or_else(|| objc2_metal::MTLCreateSystemDefaultDevice());
+        if let Some(device) = device {
+            let queue = device.newCommandQueue();
+            if profiling && queue.is_some() {
+                eprintln!(
+                    "Metal queue on {} ready after {:.2} ms",
+                    device.name(),
+                    start.elapsed().as_secs_f64() * 1000.
+                );
+            }
         }
     });
 }
@@ -63,6 +68,10 @@ enum Control {
     Tool {
         label: String,
         symbol: &'static str,
+        enabled: bool,
+    },
+    Zoom {
+        percent: Option<u16>,
         enabled: bool,
     },
     Segments {
@@ -148,7 +157,23 @@ impl RenderOnce for Native {
             host.sync(&self.spec, self.light, self.background);
             let view = host.view();
             view.set_background(self.background, cx);
-            view.into_any_element()
+            let (x, y) = self.spec.outset();
+            if x == 0. && y == 0. {
+                return view.into_any_element();
+            }
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(-px(x))
+                        .right(-px(x))
+                        .top(-px(y))
+                        .bottom(-px(y))
+                        .child(view),
+                )
+                .into_any_element()
         })
     }
 }
@@ -252,6 +277,23 @@ impl Adapter<'_> {
                 f(s, index, cx);
             }
         })
+    }
+
+    pub fn zoom(&self, scale: Option<f32>, fallback: impl IntoElement) -> gpui::Div {
+        let spec = Control::Zoom {
+            percent: scale.map(|s| (s * 100.).round() as u16),
+            enabled: self.enabled,
+        };
+        div().w(px(70.)).h(px(26.)).flex_none().child(self.attach(
+            "zoom",
+            spec,
+            fallback,
+            |s, index, _, _| {
+                if let Some(&percent) = sheets::ZOOM_LEVELS.get(index as usize) {
+                    s.zoom_to((percent != 0).then_some(f32::from(percent) / 100.));
+                }
+            },
+        ))
     }
 
     pub fn button(

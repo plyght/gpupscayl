@@ -4,6 +4,8 @@ use gpui::{ClipboardItem, Div, FontWeight, Stateful};
 use upscayl_core::{Engine, Scale};
 use upscayl_models::{MODELS, Model};
 
+pub(super) const ZOOM_LEVELS: [u16; 8] = [0, 25, 50, 100, 150, 200, 400, 800];
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tab {
     General,
@@ -152,7 +154,7 @@ impl Studio {
         }
     }
 
-    fn zoom_to(&mut self, zoom: Option<f32>) {
+    pub(super) fn zoom_to(&mut self, zoom: Option<f32>) {
         self.viewer.reset();
         self.viewer.zoom = zoom;
         self.sheet = None;
@@ -312,8 +314,8 @@ impl Studio {
     }
 
     fn zoom_dialog(&self, t: Theme, cx: &Context<Self>) -> Div {
-        dialog(t, "Zoom", 258., cx).child(column().gap(px(2.)).children(
-            [0, 25, 50, 100, 150, 200, 400, 800].map(|percent| {
+        dialog(t, "Zoom", 258., cx).child(column().gap(px(2.)).children(ZOOM_LEVELS.map(
+            |percent| {
                 let zoom = (percent != 0).then_some(percent as f32 / 100.);
                 let selected = self.viewer.zoom == zoom;
                 t.menu_row(("zoom-value", percent as usize), selected)
@@ -325,8 +327,8 @@ impl Studio {
                     .child(spacer())
                     .when(selected, |v| v.child(t.glyph(Icon::Check, 14.)))
                     .on_click(click(cx, move |s, _, _| s.zoom_to(zoom)))
-            }),
-        ))
+            },
+        )))
     }
 
     fn destination_dialog(&self, t: Theme, cx: &Context<Self>) -> Div {

@@ -25,7 +25,16 @@ pub(crate) struct Profile {
     startup_only: bool,
     #[arg(long, value_name = "FILE", help = "Write the measurements as JSON")]
     report: Option<PathBuf>,
-    #[arg(long, help = "Use the full 1320 by 848 point layout for the profile")]
+    #[arg(
+        long,
+        conflicts_with = "startup_only",
+        help = "Require a 120 Hz display and sustained 120 Hz frame callbacks for all four gestures"
+    )]
+    check_120hz: bool,
+    #[arg(
+        long,
+        help = "Request a 1320 by 848 point window, subject to display limits"
+    )]
     wide: bool,
     #[cfg(target_os = "macos")]
     #[arg(
@@ -150,13 +159,14 @@ impl Session {
 
     async fn measure(&self, editor: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Result<()> {
         let meter = &self.meter.0;
-        let first = loop {
-            next_frame(cx).await?;
+        let (first, callback) = loop {
+            let event = next_frame(cx).await?;
             if let Some(first) = meter.first.get() {
-                break first;
+                break (first, event);
             }
         };
-        let first_callback = meter.launched.elapsed();
+        let resumed = meter.launched.elapsed();
+        let first_callback = callback.saturating_duration_since(meter.launched);
         let mut timings = meter.startup.take();
         if self.options.wide && !self.options.startup_only {
             cx.update(|w, _| {
@@ -171,6 +181,7 @@ impl Session {
         }
         timings.insert("first_scene_ms".into(), json!(ms(first)));
         timings.insert("next_frame_callback_ms".into(), json!(ms(first_callback)));
+        timings.insert("frame_resumed_ms".into(), json!(ms(resumed)));
         let (hz, width, height, density) = cx.update(|w, app| {
             let bounds = w.viewport_size();
             let hz = w.refresh_interval(app).map(|d| 1. / d.as_secs_f64());
@@ -214,7 +225,7 @@ impl Session {
         editor.update(cx, |s, _| s.prefs.notifications = false);
         let start = Instant::now();
         #[cfg(target_os = "macos")]
-        cx.update(|w, _| mac::interact(w, "try", mac::Interaction::Press))??;
+        mac::interact(cx, "try", mac::Interaction::Press)?;
         #[cfg(not(target_os = "macos"))]
         editor.update(cx, |s, cx| s.use_sample(cx));
         wait_for(editor, cx, "sample preview", |s| {
@@ -225,6 +236,13 @@ impl Session {
         let sample = start.elapsed();
         #[cfg(target_os = "macos")]
         {
+            for (index, expected) in [(3, Some(1.)), (0, None)] {
+                interact(cx, "zoom", mac::Interaction::Zoom(index)).await?;
+                ensure!(
+                    editor.read_with(cx, |s, _| s.viewer.zoom == expected),
+                    "NSPopUpButton did not set the image zoom"
+                );
+            }
             interact(cx, "format", mac::Interaction::Select(1)).await?;
             interact(cx, "quality", mac::Interaction::Slide(94)).await?;
             ensure!(
@@ -236,7 +254,7 @@ impl Session {
         }
         let start = Instant::now();
         #[cfg(target_os = "macos")]
-        cx.update(|w, _| mac::interact(w, "upscale", mac::Interaction::Press))??;
+        mac::interact(cx, "upscale", mac::Interaction::Press)?;
         #[cfg(not(target_os = "macos"))]
         editor.update(cx, |s, cx| {
             s.prefs.options.format = upscayl_core::files::Format::Jpeg;
@@ -276,6 +294,13 @@ impl Session {
         report["upscale_and_preview_ms"] = json!(ms(upscale));
         report["engine"] = json!(engine);
         report["output"] = json!(dimensions);
+        let capable = hz.is_some_and(|value| value >= 119.5);
+        let sustained = capable
+            && interactions
+                .values()
+                .all(|sample| sample["meets_120hz_timing"] == true);
+        report["display_supports_120hz"] = json!(hz.map(|_| capable));
+        report["sustained_120hz_callbacks"] = json!(sustained);
         report["interactions"] = Value::Object(interactions);
         self.report(&report)?;
         #[cfg(target_os = "macos")]
@@ -317,6 +342,16 @@ impl Session {
                 "AppKit did not apply light side-by-side mode"
             );
             self.capture(cx, "05-Side-by-side").await?;
+        }
+        if self.options.check_120hz {
+            ensure!(
+                capable,
+                "The window did not report a display capable of 120 Hz"
+            );
+            ensure!(
+                sustained,
+                "One or more gestures missed the 120 Hz timing target"
+            );
         }
         Ok(())
     }
@@ -365,7 +400,7 @@ async fn interact(cx: &mut AsyncWindowContext, id: &str, action: mac::Interactio
     for _ in 0..2 {
         next_frame(cx).await?;
     }
-    cx.update(|w, _| mac::interact(w, id, action))??;
+    mac::interact(cx, id, action)?;
     for _ in 0..2 {
         next_frame(cx).await?;
     }
@@ -401,11 +436,11 @@ async fn wait_for(
     }
 }
 
-async fn next_frame(cx: &mut AsyncWindowContext) -> Result<()> {
+async fn next_frame(cx: &mut AsyncWindowContext) -> Result<Instant> {
     let (tx, rx) = async_channel::bounded(1);
     cx.update(|w, _| {
         w.on_next_frame(move |_, _| {
-            let _ = tx.try_send(());
+            let _ = tx.try_send(Instant::now());
         })
     })?;
     rx.recv().await.context("Window closed between frames")

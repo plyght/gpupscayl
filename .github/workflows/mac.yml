@@ -81,7 +81,7 @@ jobs:
           exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
           "$exe" profile-ui --wide --frames 240 --screenshots target/profile --report target/profile/metrics.json 2>&1 | tee target/profile/session.log
           test -s target/profile/metrics.json
-          for control in double try format quality upscale display comparison preferences lens-size appearance close-settings; do
+          for control in double try zoom format quality upscale display comparison preferences lens-size appearance close-settings; do
             grep -F "Exercised AppKit control $control" target/profile/session.log
           done
           for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side; do
@@ -103,3 +103,4 @@ jobs:
           cargo lint
           cargo tests
           cargo test-images
+          cargo test --locked --release -p upscayl-core --lib files::apple::tests -- --nocapture
