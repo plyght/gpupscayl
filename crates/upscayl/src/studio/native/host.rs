@@ -107,8 +107,8 @@ define_class!(
         #[unsafe(method(zoomSelected:))]
         fn zoom(&self, sender: &NSPopUpButton) {
             let index = sender.indexOfSelectedItem();
-            if sender.isEnabled() && (0..sender.numberOfItems()).contains(&index) {
-                self.ivars().selected(index as i32);
+            if sender.isEnabled() && (1..sender.numberOfItems()).contains(&index) {
+                self.ivars().selected(index as i32 - 1);
             }
         }
     }
@@ -159,11 +159,13 @@ impl Widget {
             Control::Zoom { .. } => {
                 let zoom = NSPopUpButton::new(mtm);
                 zoom.setPullsDown(true);
-                zoom.setUsesItemFromMenu(false);
+                zoom.setUsesItemFromMenu(true);
+                zoom.setImagePosition(NSCellImagePosition::NoImage);
                 zoom.setBordered(false);
                 zoom.setControlSize(NSControlSize::Small);
                 zoom.setAutoenablesItems(false);
                 zoom.setAccessibilityLabel(Some(&NSString::from_str("Zoom")));
+                zoom.addItemWithTitle(&NSString::from_str("Fit"));
                 for percent in ZOOM_LEVELS {
                     let label = if percent == 0 {
                         "Fit image".to_owned()
@@ -288,7 +290,10 @@ impl Widget {
         match (self, spec) {
             (Self::Zoom(v), Control::Zoom { percent, .. }) => {
                 let label = percent.map_or_else(|| "Fit".into(), |p| format!("{p}%"));
-                v.setTitle(&NSString::from_str(&label));
+                if let Some(title) = v.itemAtIndex(0) {
+                    title.setTitle(&NSString::from_str(&label));
+                    v.synchronizeTitleAndSelectedItem();
+                }
                 let selected = ZOOM_LEVELS.iter().position(|&p| p == percent.unwrap_or(0));
                 let old = match previous {
                     Some(Control::Zoom { percent, .. }) => {
@@ -298,7 +303,7 @@ impl Widget {
                 };
                 if old != selected {
                     for index in old.into_iter().chain(selected) {
-                        if let Some(item) = v.itemAtIndex(index as isize) {
+                        if let Some(item) = v.itemAtIndex(index as isize + 1) {
                             item.setState(isize::from(Some(index) == selected));
                         }
                     }

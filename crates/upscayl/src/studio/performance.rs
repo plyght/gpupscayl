@@ -236,8 +236,8 @@ impl Session {
         let sample = start.elapsed();
         #[cfg(target_os = "macos")]
         {
-            for (index, expected) in [(3, Some(1.)), (0, None)] {
-                interact(cx, "zoom", mac::Interaction::Zoom(index)).await?;
+            for (index, title, expected) in [(3, "Fit", Some(1.)), (0, "100%", None)] {
+                interact(cx, "zoom", mac::Interaction::Zoom(index, title)).await?;
                 ensure!(
                     editor.read_with(cx, |s, _| s.viewer.zoom == expected),
                     "NSPopUpButton did not set the image zoom"

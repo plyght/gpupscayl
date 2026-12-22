@@ -71,7 +71,7 @@ pub(super) enum Interaction {
     Toggle(bool),
     Slide(i32),
     Select(usize),
-    Zoom(usize),
+    Zoom(usize, &'static str),
 }
 
 pub(super) fn interact(
@@ -106,17 +106,22 @@ pub(super) fn interact(
         "Pointer cannot reach AppKit control {id}, found {hit:?}"
     );
     match action {
-        Interaction::Zoom(index) => {
+        Interaction::Zoom(index, expected) => {
             let popup = view
                 .downcast_ref::<NSPopUpButton>()
                 .context("Expected NSPopUpButton")?;
             ensure!(
                 popup.pullsDown()
-                    && !popup.usesItemFromMenu()
-                    && index < popup.numberOfItems() as usize,
+                    && popup.usesItemFromMenu()
+                    && index + 1 < popup.numberOfItems() as usize,
                 "Invalid zoom menu"
             );
-            popup.selectItemAtIndex(index as isize);
+            let title = popup.title().to_string();
+            ensure!(
+                title == expected,
+                "Zoom title was {title:?}, expected {expected:?}"
+            );
+            popup.selectItemAtIndex(index as isize + 1);
         }
         Interaction::Press => {
             let button = view
