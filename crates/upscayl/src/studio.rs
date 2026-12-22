@@ -18,6 +18,7 @@ use crate::{
     theme::*,
 };
 use browser::{Browser, Pick};
+pub(crate) use files::startup::Launch;
 use gpui::{
     App, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     RenderImage, Window, div, prelude::*, px,
@@ -142,8 +143,9 @@ pub struct Studio {
 impl Studio {
     pub fn new(
         paths: Paths,
-        args: Vec<PathBuf>,
+        launch: Launch,
         requests: async_channel::Receiver<Vec<PathBuf>>,
+        meter: Option<performance::Meter>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -157,7 +159,7 @@ impl Studio {
             focus: cx.focus_handle(),
             panels: panels::Panels::new(cx),
             saves: preferences::Saves::new(paths.settings.clone(), prefs.clone()),
-            meter: None,
+            meter,
             paths,
             installed: Default::default(),
             scan_id: 0,
@@ -239,9 +241,7 @@ impl Studio {
             })
             .unwrap_or(true)
         });
-        if !args.is_empty() {
-            this.import(args, false, cx);
-        }
+        launch.open(&mut this, cx);
         this
     }
 
@@ -397,7 +397,10 @@ impl Focusable for Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let marker = self.meter.as_ref().map(performance::Meter::marker);
+        let marker = self
+            .meter
+            .as_ref()
+            .map(|m| m.marker(self.viewer.original.is_some()));
         self.panels.track_viewport(cx);
         let t = Theme::new(self.prefs.appearance, window);
         let layout = self.layout(window);

@@ -14,8 +14,8 @@ use gpui::{
 use gpui_platform::application;
 use prefs::Paths;
 use std::{path::PathBuf, time::Instant};
-use studio::Studio;
 use studio::performance::Session;
+use studio::{Launch, Studio};
 
 fn opened_files(urls: Vec<String>) -> Vec<PathBuf> {
     urls.into_iter()
@@ -43,6 +43,7 @@ fn main() -> Result<()> {
 
 fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<()> {
     studio::prepare(inputs.is_empty(), session.is_some());
+    let launch = Launch::new(inputs);
     let status = session.as_ref().map(Session::status);
     let trace = session.as_ref().map(Session::timer);
     let mark = move |name| {
@@ -62,6 +63,13 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
     });
     app.run(move |cx: &mut App| {
         mark("app_ready_ms");
+        let launch = if launch.is_empty()
+            && let Ok(files) = requests.try_recv()
+        {
+            Launch::new(files)
+        } else {
+            launch
+        };
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -104,7 +112,8 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
         mark("before_window_ms");
         let opened = cx.open_window(options, |window, cx| {
             mark("window_ready_ms");
-            let studio = cx.new(|cx| Studio::new(paths, inputs, requests, window, cx));
+            let meter = session.as_ref().map(Session::timer);
+            let studio = cx.new(|cx| Studio::new(paths, launch, requests, meter, window, cx));
             if let Some(session) = session {
                 session.start(&studio, window, cx);
             }

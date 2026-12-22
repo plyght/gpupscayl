@@ -73,6 +73,8 @@ jobs:
             /usr/bin/time -p "$exe" profile-ui --startup-only --report "target/profile/launch-$run.json" 2>&1 | tee -a target/profile/startup.log
             test -s "target/profile/launch-$run.json"
           done
+          "$exe" profile-ui --startup-only --input crates/upscayl/assets/alpine-lake.jpg --report target/profile/photo.json
+          test -s target/profile/photo.json
       - name: Profile the window and capture native controls
         timeout-minutes: 5
         run: |

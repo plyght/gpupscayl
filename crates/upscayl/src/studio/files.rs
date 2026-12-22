@@ -1,3 +1,5 @@
+pub(crate) mod startup;
+
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};

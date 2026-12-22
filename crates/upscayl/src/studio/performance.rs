@@ -23,6 +23,13 @@ pub(crate) struct Profile {
         help = "Exit after the first frame without loading a model"
     )]
     startup_only: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "startup_only",
+        help = "Open an image at launch and time its first preview scene"
+    )]
+    input: Option<PathBuf>,
     #[arg(long, value_name = "FILE", help = "Write the measurements as JSON")]
     report: Option<PathBuf>,
     #[arg(
@@ -49,6 +56,7 @@ pub(crate) struct Profile {
 impl Profile {
     pub fn run(self, mut paths: Paths, launched: Instant) -> Result<()> {
         let dir = tempfile::tempdir()?;
+        let inputs = self.input.iter().cloned().collect();
         paths.settings = dir.path().join("settings.json");
         paths.pictures = dir.path().to_owned();
         paths.inbox = dir.path().join("imports");
@@ -57,6 +65,7 @@ impl Profile {
             meter: Meter(Rc::new(Recording {
                 launched,
                 first: Cell::new(None),
+                photo: Cell::new(None),
                 startup: RefCell::default(),
                 recording: Cell::new(false),
                 paint: RefCell::new(vec![]),
@@ -64,7 +73,7 @@ impl Profile {
             status: Status::default(),
             dir,
         };
-        crate::open(paths, vec![], Some(session))
+        crate::open(paths, inputs, Some(session))
     }
 }
 
@@ -83,6 +92,7 @@ struct Recording {
     launched: Instant,
     startup: RefCell<serde_json::Map<String, Value>>,
     first: Cell<Option<Duration>>,
+    photo: Cell<Option<Duration>>,
     recording: Cell<bool>,
     paint: RefCell<Vec<Duration>>,
 }
@@ -98,14 +108,20 @@ impl Meter {
             .insert(name.to_string(), json!(ms(self.0.launched.elapsed())));
     }
 
-    pub fn marker(&self) -> impl IntoElement + use<> {
+    pub fn marker(&self, has_preview: bool) -> impl IntoElement + use<> {
         let start = Instant::now();
         let data = self.0.clone();
         canvas(
             |_, _, _| (),
             move |_, _, _, _| {
-                if data.first.get().is_none() {
-                    data.first.set(Some(data.launched.elapsed()));
+                if data.first.get().is_none() || has_preview && data.photo.get().is_none() {
+                    let elapsed = data.launched.elapsed();
+                    if data.first.get().is_none() {
+                        data.first.set(Some(elapsed));
+                    }
+                    if has_preview {
+                        data.photo.set(Some(elapsed));
+                    }
                 }
                 if data.recording.get() {
                     data.paint.borrow_mut().push(start.elapsed());
@@ -143,7 +159,6 @@ impl Session {
         let editor = studio.clone();
         let clock = self.timer();
         window.on_next_frame(move |_, _| clock.mark("first_display_signal_ms"));
-        editor.update(cx, |s, _| s.meter = Some(self.meter.clone()));
         window
             .spawn(cx, async move |cx| {
                 let output = self.measure(&editor, cx).await;
@@ -182,6 +197,12 @@ impl Session {
         timings.insert("first_scene_ms".into(), json!(ms(first)));
         timings.insert("next_frame_callback_ms".into(), json!(ms(first_callback)));
         timings.insert("frame_resumed_ms".into(), json!(ms(resumed)));
+        if self.options.input.is_some() {
+            wait_for(editor, cx, "launch image", |_| meter.photo.get().is_some()).await?;
+            let photo = meter.photo.get().context("Missing launch image")?;
+            timings.insert("photo_scene_ms".into(), json!(ms(photo)));
+            timings.insert("photo_in_first_scene".into(), json!(photo == first));
+        }
         let (hz, width, height, density) = cx.update(|w, app| {
             let bounds = w.viewport_size();
             let hz = w.refresh_interval(app).map(|d| 1. / d.as_secs_f64());
