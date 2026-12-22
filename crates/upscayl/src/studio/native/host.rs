@@ -139,6 +139,13 @@ impl Control {
             Self::Segments { .. } | Self::Zoom { .. } => (0., 0.),
         }
     }
+
+    pub(super) fn insets(&self) -> (f32, f32) {
+        match self {
+            Self::Tool { .. } => (2., 5.),
+            _ => self.outset(),
+        }
+    }
 }
 
 impl Widget {
@@ -220,18 +227,14 @@ impl Widget {
     }
 
     fn container(&self, spec: &Control, mtm: MainThreadMarker) -> Retained<NSView> {
-        let (dx, dy) = spec.outset();
+        let (dx, dy) = spec.insets();
         let control = self.control();
         if dx == 0. && dy == 0. {
             control.setWantsLayer(true);
             let view: &NSView = control;
             return view.retain();
         }
-        let (x, y) = if matches!(spec, Control::Tool { .. }) {
-            (2., 5.)
-        } else {
-            (f64::from(dx), f64::from(dy))
-        };
+        let (x, y) = (f64::from(dx), f64::from(dy));
         let view = NSView::initWithFrame(
             NSView::alloc(mtm),
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(128., 48.)),

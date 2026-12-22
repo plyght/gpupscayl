@@ -363,6 +363,30 @@ impl Session {
                 "AppKit did not apply light side-by-side mode"
             );
             self.capture(cx, "05-Side-by-side").await?;
+            editor.update(cx, |s, cx| {
+                s.sheet = Some(Sheet::Models);
+                cx.notify();
+            });
+            self.capture(cx, "06-Models").await?;
+            interact(cx, "close-sheet", mac::Interaction::Press).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.sheet.is_none()),
+                "AppKit did not close the model list"
+            );
+            cx.update(|w, _| w.resize(gpui::size(px(900.), px(632.))))?;
+            for _ in 0..60 {
+                next_frame(cx).await?;
+                if cx.update(|w, _| w.viewport_size().width <= px(900.))? {
+                    break;
+                }
+            }
+            interact(cx, "comparison-compact", mac::Interaction::Select(0)).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.prefs.compare == Compare::Split
+                    && s.viewer.view == View::Compare),
+                "AppKit did not switch comparison mode after resizing"
+            );
+            self.capture(cx, "07-Compact").await?;
         }
         if self.options.check_120hz {
             ensure!(
