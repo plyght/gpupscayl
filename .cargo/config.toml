@@ -1,0 +1,7 @@
+[alias]
+format = "fmt --all -- --check"
+lint = "clippy --workspace --all-targets --locked -- -D warnings"
+typecheck = "check --workspace --all-targets --locked"
+tests = "test --workspace --locked"
+bundle = "run --quiet --locked -p upscayl-pack --"
+test-images = "test -p upscayl-core --locked --test pipeline -- --ignored"

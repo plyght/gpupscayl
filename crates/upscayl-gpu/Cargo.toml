@@ -1,0 +1,17 @@
+[package]
+name = "upscayl-gpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+upscayl-inference.workspace = true
+anyhow.workspace = true
+image.workspace = true
+bytemuck = "1.25"
+pollster = "0.4"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in", "hlsl-out"] }
+tempfile.workspace = true

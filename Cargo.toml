@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/upscayl"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+upscayl-models = { path = "crates/upscayl-models" }
+upscayl-core = { path = "crates/upscayl-core" }
+upscayl-inference = { path = "crates/upscayl-inference" }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[profile.dev]
+debug = false
+
+[profile.dev.package.upscayl-inference]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.release]
+strip = "symbols"
+
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.matrixmultiply]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[patch.crates-io]
+cbindgen = { path = "crates/gpui-metal-layout" }
+option-ext = { path = "crates/xdg-option" }

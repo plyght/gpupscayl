@@ -1,0 +1,6 @@
+[package]
+name = "option-ext"
+version = "0.2.0"
+edition.workspace = true
+publish.workspace = true
+description = "Option membership for the XDG directory parser"

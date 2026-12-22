@@ -1,0 +1,115 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod cli;
+mod prefs;
+mod studio;
+mod theme;
+
+use anyhow::Result;
+use clap::Parser;
+use gpui::{
+    App, Bounds, Focusable, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, point, prelude::*, px, size,
+};
+use gpui_platform::application;
+use prefs::Paths;
+use std::path::PathBuf;
+use studio::Studio;
+
+fn opened_files(urls: Vec<String>) -> Vec<PathBuf> {
+    urls.into_iter()
+        .filter_map(|s| {
+            if let Ok(url) = url::Url::parse(&s)
+                && url.scheme() == "file"
+            {
+                return url.to_file_path().ok();
+            }
+            let path = PathBuf::from(s);
+            path.is_absolute().then_some(path)
+        })
+        .collect()
+}
+
+fn main() -> Result<()> {
+    let args = cli::Cli::parse();
+    let paths = Paths::new(args.models_dir)?;
+    if let Some(command) = args.command {
+        return command.run(paths.models);
+    }
+    let app = application().with_assets(theme::Assets);
+    let (incoming, requests) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        let files = opened_files(urls);
+        if !files.is_empty() {
+            let _ = incoming.try_send(files);
+        }
+    });
+    app.run(move |cx: &mut App| {
+        studio::menus::install(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let size_on_screen = cx
+            .primary_display()
+            .or_else(|| cx.displays().into_iter().next())
+            .map(|d| d.visible_bounds().size);
+        let size = size_on_screen
+            .map(|s| {
+                size(
+                    (s.width - px(72.)).clamp(px(820.), px(1320.)),
+                    (s.height - px(76.)).clamp(px(596.), px(848.)),
+                )
+            })
+            .unwrap_or_else(|| size(px(1240.), px(804.)));
+        let bounds = Bounds::centered(None, size, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(gpui::size(px(820.), px(596.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Upscayl".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(15.), px(16.))),
+            }),
+            app_owns_titlebar_drag: true,
+            window_decorations: Some(WindowDecorations::Client),
+            window_background: if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            app_id: Some("org.upscayl.GPUI".into()),
+            ..Default::default()
+        };
+        if let Err(error) = cx.open_window(options, |window, cx| {
+            let studio = cx.new(|cx| Studio::new(paths, args.paths, requests, window, cx));
+            window.focus(&studio.focus_handle(cx), cx);
+            window.activate_window();
+            studio
+        }) {
+            eprintln!("Could not open Upscayl. {error:#}");
+            cx.quit();
+            return;
+        }
+        cx.activate(true);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn open_requests_accept_local_images_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("photo #2.png");
+        let local = url::Url::from_file_path(&file).unwrap();
+        let paths = super::opened_files(vec![
+            local.to_string(),
+            "https://example.org/image.png".into(),
+            "relative.jpg".into(),
+        ]);
+        assert_eq!(paths, [file]);
+    }
+}
