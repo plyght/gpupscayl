@@ -69,6 +69,7 @@ impl Profile {
                 startup: RefCell::default(),
                 recording: Cell::new(false),
                 paint: RefCell::new(vec![]),
+                toolbar_renders: Cell::new(0),
             })),
             status: Status::default(),
             dir,
@@ -95,12 +96,19 @@ struct Recording {
     photo: Cell<Option<Duration>>,
     recording: Cell<bool>,
     paint: RefCell<Vec<Duration>>,
+    toolbar_renders: Cell<usize>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Meter(Rc<Recording>);
 
 impl Meter {
+    pub(super) fn toolbar_rendered(&self) {
+        if self.0.recording.get() {
+            self.0.toolbar_renders.set(self.0.toolbar_renders.get() + 1);
+        }
+    }
+
     pub fn mark(&self, name: &str) {
         self.0
             .startup
@@ -326,6 +334,18 @@ impl Session {
         self.report(&report)?;
         #[cfg(target_os = "macos")]
         if self.options.screenshots.is_some() {
+            cx.update(|w, app| {
+                editor.update(app, |s, cx| {
+                    let size = w.viewport_size();
+                    s.zoom_point(gpui::point(size.width / 2., size.height / 2.), 1.25, w, cx);
+                });
+            })?;
+            interact(cx, "zoom", mac::Interaction::Zoom(0, "125%")).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.viewer.zoom.is_none()),
+                "The zoom menu did not restore Fit after a gesture"
+            );
+            eprintln!("Verified AppKit zoom title after a gesture");
             let comparison = cx.update(|w, _| {
                 if w.viewport_size().width < px(1147.) {
                     "comparison-compact"

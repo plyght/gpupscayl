@@ -63,6 +63,52 @@ fn repackaging_keeps_unrelated_files_inside_model_directories() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn only_staged_pulse_resources_become_readable_by_other_accounts() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    let staged = Host::Mac.models(&dir.path().join("Upscayl.app"));
+    fs::create_dir(&cache)?;
+    fs::create_dir_all(&staged)?;
+    let private = cache.join("2x_pulse.safetensors");
+    fs::File::create(&private)?.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let resources = [
+        "LICENSE",
+        "ATTRIBUTION.md",
+        "2x_pulse.safetensors",
+        "4x_pulse.safetensors",
+        "2x_pulse_fast.safetensors",
+        "4x_pulse_fast.safetensors",
+    ];
+    for name in resources {
+        fs::copy(&private, staged.join(name))?;
+    }
+    let unrelated = staged.join("custom.safetensors");
+    fs::copy(&private, &unrelated)?;
+    let mode =
+        |path: &Path| -> Result<u32> { Ok(fs::metadata(path)?.permissions().mode() & 0o7777) };
+    make_pulse_readable(&staged)?;
+    for name in resources {
+        assert_eq!(mode(&staged.join(name))?, 0o644);
+    }
+    assert_eq!(mode(&unrelated)?, 0o600);
+    assert_eq!(mode(&private)?, 0o600);
+
+    let weight = staged.join("2x_pulse.safetensors");
+    fs::remove_file(&weight)?;
+    symlink(&private, &weight)?;
+    assert!(make_pulse_readable(&staged).is_err());
+    assert_eq!(mode(&private)?, 0o600);
+    fs::remove_file(&weight)?;
+    fs::hard_link(&private, &weight)?;
+    assert!(make_pulse_readable(&staged).is_err());
+    assert_eq!(mode(&private)?, 0o600);
+    Ok(())
+}
+
 #[test]
 fn precompiles_shaders_only_for_macs_with_the_metal_toolchain() {
     for host in [Host::Mac, Host::Linux, Host::Windows] {

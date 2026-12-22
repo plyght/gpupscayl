@@ -54,6 +54,16 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
     mark("setup_ms");
     let app = application().with_assets(theme::Assets);
     mark("application_ms");
+    let fonts = app.text_system();
+    app.background_executor()
+        .spawn(async move {
+            let weights = [gpui::FontWeight::MEDIUM, gpui::FontWeight::SEMIBOLD];
+            fonts.prewarm_fonts(&weights.map(|weight| gpui::Font {
+                weight,
+                ..gpui::font(theme::UI_FONT)
+            }));
+        })
+        .detach();
     let (incoming, requests) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
         let files = opened_files(urls);

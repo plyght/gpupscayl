@@ -2,6 +2,8 @@ use super::*;
 use gpui::{Entity, StyleRefinement, WeakEntity};
 
 pub(super) struct Panels {
+    #[cfg(target_os = "macos")]
+    pub zoom: std::rc::Rc<native::ZoomDisplay>,
     sidebar: Entity<Panel>,
     toolbar: Entity<Panel>,
     footer: Entity<Panel>,
@@ -30,6 +32,8 @@ impl Panels {
             })
         };
         Self {
+            #[cfg(target_os = "macos")]
+            zoom: Default::default(),
             sidebar: panel(Kind::Sidebar),
             toolbar: panel(Kind::Toolbar),
             footer: panel(Kind::Footer),
@@ -50,6 +54,10 @@ impl Panels {
     pub fn move_viewport(&self, zoom_changed: bool, cx: &mut App) {
         cx.notify(self.motion.entity_id());
         if zoom_changed {
+            #[cfg(target_os = "macos")]
+            if self.zoom.invalidate() {
+                return;
+            }
             cx.notify(self.toolbar.entity_id());
         }
     }

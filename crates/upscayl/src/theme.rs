@@ -7,6 +7,12 @@ use gpui::{
 };
 pub use icons::{Assets, Icon};
 
+pub const UI_FONT: &str = if cfg!(target_os = "linux") {
+    "Open Sans"
+} else {
+    ".SystemUIFont"
+};
+
 pub const TOP: f32 = 48.;
 pub const STATUS: f32 = 38.;
 pub const EDGE: f32 = 10.;

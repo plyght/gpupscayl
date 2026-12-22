@@ -81,6 +81,7 @@ impl Gesture {
             intervals: Vec::with_capacity(frames as usize),
         };
         meter.paint.borrow_mut().clear();
+        meter.toolbar_renders.set(0);
         meter.recording.set(true);
         cx.update(|w, _| motion.schedule(w))?;
         let intervals = result
@@ -102,6 +103,7 @@ impl Gesture {
         Ok(json!({
             "callback_hz": (rate * 100.).round() / 100.,
             "intervals_over_1_5_refresh_periods": long_intervals,
+            "toolbar_renders": meter.toolbar_renders.get(),
             "meets_120hz_timing": meets_120hz(rate, &intervals, &paints),
             "callback_interval": stats(intervals)?,
             "scene_cpu": stats(paints)?,

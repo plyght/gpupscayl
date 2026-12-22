@@ -629,6 +629,14 @@ impl Host {
         }
     }
 
+    pub(super) fn set_zoom(&self, percent: Option<u16>) {
+        let Control::Zoom { enabled, .. } = *self.previous.borrow() else {
+            return;
+        };
+        let (light, background) = self.theme.get();
+        self.sync(&Control::Zoom { percent, enabled }, light, background);
+    }
+
     pub(super) fn view(&self) -> NativeView {
         self.view.clone()
     }

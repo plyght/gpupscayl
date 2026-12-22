@@ -7,7 +7,10 @@ use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSView, NSWindow, NSWindowAnimationBehavior};
 use objc2_metal::MTLDevice;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub(crate) fn prepare_window(window: &Window) {
     if let Ok(native) = native_window(window) {
@@ -88,6 +91,34 @@ struct Mounted {
     handler: Handler,
 }
 
+#[derive(Default)]
+pub(super) struct ZoomDisplay {
+    mounted: RefCell<Option<gpui::WeakEntity<Mounted>>>,
+    pending: Cell<bool>,
+}
+
+impl ZoomDisplay {
+    pub(super) fn invalidate(&self) -> bool {
+        let mounted = self
+            .mounted
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.upgrade())
+            .is_some();
+        self.pending.set(mounted);
+        mounted
+    }
+
+    pub(super) fn refresh(&self, scale: Option<f32>, cx: &App) {
+        if self.pending.take()
+            && let Some(mounted) = self.mounted.borrow().as_ref().and_then(|m| m.upgrade())
+            && let Some(host) = &mounted.read(cx).host
+        {
+            host.set_zoom(scale.map(|s| (s * 100.).round() as u16));
+        }
+    }
+}
+
 #[derive(IntoElement)]
 struct Native {
     id: &'static str,
@@ -96,6 +127,7 @@ struct Native {
     background: Hsla,
     handler: Handler,
     fallback: AnyElement,
+    zoom_display: Option<Rc<ZoomDisplay>>,
 }
 
 impl RenderOnce for Native {
@@ -149,6 +181,10 @@ impl RenderOnce for Native {
                 handler: self.handler.clone(),
             }
         });
+        if let Some(zoom) = self.zoom_display {
+            zoom.mounted
+                .replace(mounted.read(cx).host.is_some().then(|| mounted.downgrade()));
+        }
         mounted.update(cx, |state, cx| {
             state.handler = self.handler;
             let Some(host) = &state.host else {
@@ -192,7 +228,7 @@ impl Adapter<'_> {
         spec: Control,
         fallback: impl IntoElement,
         f: impl Fn(&mut Studio, i32, &mut Window, &mut Context<Studio>) + 'static,
-    ) -> AnyElement {
+    ) -> Native {
         let enabled = self.enabled;
         let handler = Rc::new(self.cx.listener(move |s, value: &i32, window, cx| {
             if enabled {
@@ -207,8 +243,8 @@ impl Adapter<'_> {
             background: self.background,
             handler,
             fallback: fallback.into_any_element(),
+            zoom_display: None,
         }
-        .into_any_element()
     }
 
     pub fn toggle(
@@ -277,23 +313,26 @@ impl Adapter<'_> {
                 f(s, index, cx);
             }
         })
+        .into_any_element()
     }
 
-    pub fn zoom(&self, scale: Option<f32>, fallback: impl IntoElement) -> gpui::Div {
+    pub fn zoom(
+        &self,
+        scale: Option<f32>,
+        display: &Rc<ZoomDisplay>,
+        fallback: impl IntoElement,
+    ) -> gpui::Div {
         let spec = Control::Zoom {
             percent: scale.map(|s| (s * 100.).round() as u16),
             enabled: self.enabled,
         };
-        div().w(px(70.)).h(px(26.)).flex_none().child(self.attach(
-            "zoom",
-            spec,
-            fallback,
-            |s, index, _, _| {
-                if let Some(&percent) = sheets::ZOOM_LEVELS.get(index as usize) {
-                    s.zoom_to((percent != 0).then_some(f32::from(percent) / 100.));
-                }
-            },
-        ))
+        let mut zoom = self.attach("zoom", spec, fallback, |s, index, _, _| {
+            if let Some(&percent) = sheets::ZOOM_LEVELS.get(index as usize) {
+                s.zoom_to((percent != 0).then_some(f32::from(percent) / 100.));
+            }
+        });
+        zoom.zoom_display = Some(display.clone());
+        div().w(px(70.)).h(px(26.)).flex_none().child(zoom)
     }
 
     pub fn button(
@@ -312,6 +351,7 @@ impl Adapter<'_> {
             enabled: self.enabled,
         };
         self.attach(id, spec, fallback, move |s, _, w, cx| f(s, w, cx))
+            .into_any_element()
     }
 
     pub fn tool(
@@ -328,5 +368,6 @@ impl Adapter<'_> {
             enabled: self.enabled,
         };
         self.attach(id, spec, fallback, move |s, _, w, cx| f(s, w, cx))
+            .into_any_element()
     }
 }

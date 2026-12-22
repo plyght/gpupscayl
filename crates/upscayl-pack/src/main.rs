@@ -161,6 +161,37 @@ fn executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn make_pulse_readable(folder: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use upscayl_models::Model;
+
+    ensure!(
+        fs::symlink_metadata(folder)?.is_dir(),
+        "Expected a model staging directory at {}",
+        folder.display()
+    );
+    let weights = upscayl_models::variants()
+        .filter(|(model, _)| matches!(model, Model::Clean | Model::Fast))
+        .filter_map(|(model, small)| model.artifact(small).map(|file| file.filename));
+    for name in ["LICENSE", "ATTRIBUTION.md"].into_iter().chain(weights) {
+        let path = folder.join(name);
+        let staged = fs::symlink_metadata(&path)?;
+        ensure!(
+            staged.is_file() && staged.nlink() == 1,
+            "Invalid staged model resource {name}"
+        );
+        let file = fs::File::open(&path)?;
+        let opened = file.metadata()?;
+        ensure!(
+            staged.dev() == opened.dev() && staged.ino() == opened.ino() && opened.nlink() == 1,
+            "Staged model resource {name} changed"
+        );
+        file.set_permissions(fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(())
+}
+
 fn macos(stage: &Path, bundle: &Path) -> Result<()> {
     let contents = bundle.join("Contents");
     let resources = contents.join("Resources");
@@ -243,6 +274,8 @@ fn package(target: &Path, host: Host, with_models: bool) -> Result<PathBuf> {
         let models = host.models(&bundle);
         fs::create_dir_all(&models)?;
         upscayl_models::package_pulse(&models).context("Could not bundle PULSE models")?;
+        #[cfg(unix)]
+        make_pulse_readable(&models)?;
     }
     match host {
         Host::Mac => macos(stage.path(), &bundle)?,

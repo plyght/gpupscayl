@@ -493,6 +493,9 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(meter) = &self.meter {
+            meter.toolbar_rendered();
+        }
         let panel = self.prefs.show_sidebar;
         let mac = cfg!(target_os = "macos");
         let width = layout.width - layout.sidebar;
@@ -617,7 +620,10 @@ impl Studio {
                 .child(t.glyph(Icon::ChevronDown, 11.))
                 .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Zoom)));
             #[cfg(target_os = "macos")]
-            let zoom_control = tools.appkit().zoom(self.viewer.zoom, zoom_control);
+            let zoom_control =
+                tools
+                    .appkit()
+                    .zoom(self.viewer.zoom, &self.panels.zoom, zoom_control);
             top = top.child(
                 row()
                     .gap(px(1.))

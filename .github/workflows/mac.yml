@@ -52,6 +52,9 @@ jobs:
           codesign --verify --deep --strict "$app"
           test -s "$app/Contents/Resources/Models/LICENSE"
           test -s "$app/Contents/Resources/Models/ATTRIBUTION.md"
+          for resource in "$app"/Contents/Resources/Models/*; do
+            test "$(stat -f '%Lp' "$resource")" = 644
+          done
           file "$app/Contents/MacOS/Upscayl"
           ditto -c -k --sequesterRsrc --keepParent "$app" "Upscayl-macOS-${{ matrix.os }}-arm64.zip"
       - name: Upload app
@@ -90,6 +93,7 @@ jobs:
           "$exe" profile-ui --wide --frames 240 --report target/profile/metrics.json 2>&1 | tee target/profile/gestures.log
           test -s target/profile/metrics.json
           grep -F '"engine": "Core ML"' target/profile/metrics.json
+          test "$(plutil -extract interactions.zoom.toolbar_renders raw -o - target/profile/metrics.json)" -lt 60
       - name: Verify the native controls and capture both windows
         timeout-minutes: 5
         run: |
@@ -101,7 +105,7 @@ jobs:
           for control in double try zoom format quality upscale display comparison preferences lens-size appearance tile metadata close-sheet comparison-compact; do
             grep -F "Exercised AppKit control $control" target/profile/session.log
           done
-          for check in "separate Settings NSWindow" "Settings window reuse" "Settings native close" "Settings Cmd-W"; do
+          for check in "AppKit zoom title after a gesture" "separate Settings NSWindow" "Settings window reuse" "Settings native close" "Settings Cmd-W"; do
             grep -F "Verified $check" target/profile/session.log
           done
           for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side 06-Models 07-Compact 08-Processing 09-Output; do

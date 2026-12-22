@@ -195,11 +195,7 @@ impl Render for SettingsWindow {
             .id("settings")
             .size_full()
             .overflow_hidden()
-            .font_family(if cfg!(target_os = "linux") {
-                "Open Sans"
-            } else {
-                ".SystemUIFont"
-            })
+            .font_family(UI_FONT)
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .line_height(px(20.))

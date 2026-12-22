@@ -404,6 +404,8 @@ impl Render for Studio {
             .as_ref()
             .map(|m| m.marker(self.viewer.original.is_some()));
         self.panels.track_viewport(cx);
+        #[cfg(target_os = "macos")]
+        self.panels.zoom.refresh(self.viewer.zoom, cx);
         let t = Theme::new(self.prefs.appearance, window);
         let layout = self.layout(window);
         self.prepare_detail(layout, window.scale_factor(), cx);
@@ -415,11 +417,7 @@ impl Render for Studio {
             .relative()
             .items_start()
             .overflow_hidden()
-            .font_family(if cfg!(target_os = "linux") {
-                "Open Sans"
-            } else {
-                ".SystemUIFont"
-            })
+            .font_family(UI_FONT)
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .line_height(px(19.))
