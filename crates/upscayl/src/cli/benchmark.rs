@@ -34,7 +34,7 @@ impl Benchmark {
         } else {
             MODELS
                 .into_iter()
-                .filter(|m| m.path(&models_dir, scale.small()).is_file())
+                .filter(|m| m.available(&models_dir, scale.small()))
                 .collect()
         };
         ensure!(

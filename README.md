@@ -2,9 +2,9 @@ Upscayl GPUI is a native Rust image upscaler. Open a photo, drop a folder, paste
 
 ![The original photo on the left and a 4× PULSE Clean export on the right, captured on macOS 27](screenshots/macos-comparison.png)
 
-The [Mac builds](https://github.com/plyght/gpupscayl/actions/workflows/mac.yml) include Apple Silicon app bundles, window screenshots, and measurements from macOS 26 and 27. Choose a successful run and download the artifact for your OS. The apps are ad hoc signed and have no Apple notarization. Gatekeeper may block a downloaded copy.
+The [Mac builds](https://github.com/plyght/gpupscayl/actions/workflows/mac.yml) include Apple Silicon app bundles, window screenshots, and measurements from macOS 26 and 27. Choose a successful run and download the artifact for your OS. Each download includes the four small PULSE Clean and Fast models for offline use. The apps are ad hoc signed and have no Apple notarization. Gatekeeper may block a downloaded copy.
 
-On Mac, GPUI draws the viewer and hosts native AppKit switches, sliders, segmented controls, buttons and a zoom menu. Open [Settings](screenshots/macos-settings.png) with ⌘, on Mac or Ctrl+, on Linux and Windows. It opens in its own window, and changes apply immediately. Close it with ⌘W or Ctrl+W to keep working in the editor. macOS 26 and later use the system’s Liquid Glass button style. File and folder selection uses the system picker. With the Metal Toolchain available, `cargo bundle` compiles GPUI’s shaders during the build. Otherwise GPUI compiles them at startup.
+On Mac, GPUI draws the viewer and hosts native AppKit switches, sliders, segmented controls, buttons and a zoom menu. Open [Settings](screenshots/macos-settings.png) with `⌘,` on Mac or `Ctrl+,` on Linux and Windows. It opens in its own window, and changes apply immediately. Close it with `⌘W` or `Ctrl+W` to keep working in the editor. macOS 26 and later use the system’s Liquid Glass button style. File and folder selection uses the system picker. With the Metal Toolchain available, `cargo bundle` compiles GPUI’s shaders during the build. Otherwise GPUI compiles them at startup.
 
 Use a current stable Rust toolchain with Cargo, rustfmt and Clippy. Rust 1.100.1 was used for development. Run these commands from the directory containing this file.
 
@@ -13,13 +13,13 @@ cargo run --locked --release
 cargo bundle
 ```
 
-The first command starts the app. The second builds a release for the current machine and packages it under `target/bundle`. Use `cargo bundle --no-build` to package a release you have already built.
+The first command starts the app. The second builds a release for the current machine and packages it under `target/bundle`. Add `--with-models` to download and bundle 4.03 MB of verified PULSE weights in `target/bundle-offline` for use without a network connection. Both variants accept `--no-build` to package an existing release.
 
 - On Apple silicon, build from an arm64 terminal with the Xcode Command Line Tools and macOS 14 or newer. Open `target/bundle/Upscayl.app`. The bundle is signed locally with an ad hoc identity. Automatic processing tries Core ML with the Neural Engine and GPU, then falls back to the Rust CPU engine.
 - On Linux, use a C toolchain, pkg-config and the OpenSSL, Fontconfig, FreeType, X11, xkbcommon, xkbcommon-x11 and Wayland development libraries. GPUI can render with Vulkan or OpenGL. The executable is `target/bundle/Upscayl/upscayl`. The generated desktop entry points to this location. The terminal commands work without a display.
 - On Windows, use the Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The executable is `target/bundle/Upscayl/Upscayl.exe`. Linux and Windows can use a hardware GPU or the CPU. To choose a specific adapter, open **Settings → Processing → GPU**.
 
-Click the current **AI model** to see descriptions and download sizes for the selected scale. Use the download icon to install a model, or **Install all** to cache all eight weight files for offline use. Only model downloads require network access. Each built-in file is checked against its expected size and SHA-256 digest. **Settings → Processing → Model folder** opens the cache. Set `UPSCAYL_MODELS_DIR` or use `--models-dir` to change its location. The source links in the model picker open in your browser.
+Click the current **AI model** to see descriptions and download sizes for the selected scale. Use the download icon to install a model, or **Install all** to cache all eight weight files for offline use. The model cache takes precedence over bundled weights. Only model downloads require network access. Each built-in file is checked against its expected size and SHA-256 digest. **Settings → Processing → Model folder** opens the cache. Set `UPSCAYL_MODELS_DIR` or use `--models-dir` to change its location. The source links in the model picker open in your browser.
 
 - PULSE Clean is the default for clean photos. PULSE Fast is the smallest option. Both have native 2× and 4× weights.
 - Photo S and Photo M target everyday pictures and compressed JPEGs. Anime S and Illustration S target animation and drawn artwork. These four run at 4×.
@@ -53,7 +53,7 @@ target/bundle/Upscayl.app/Contents/MacOS/Upscayl benchmark --model clean --downl
 
 The benchmark uses the built-in 480 × 320 photo. It reports the engine used, first export time, mean repeat time and output megapixels per second. Times include decoding, inference and PNG export. They exclude model downloads and weight verification. The benchmark removes its temporary exports. By default, it tests every installed model for the requested scale. Use `--scale 2` for 2× output or `--runs 5` for five repeats. Choosing `--engine coreml` requires Core ML to load and predict successfully. Core ML decides which operations run on the Neural Engine, GPU or CPU.
 
-Use the release binary to time the window separately from inference. The first command below opens the window and exits without downloading anything. The full profile uses temporary preferences and output files, loads the sample, creates a 4× JPEG, and exercises split, lens, pan and zoom. On macOS, `--screenshots` saves only the app window.
+Use the release binary to time the window separately from inference. The first command below opens the window and exits without downloading anything. The full profile uses temporary preferences and output files, loads the sample, creates a 4× JPEG, and exercises split, lens, pan and zoom. On macOS, `--screenshots` captures the editor and its separate Settings window. Run the timing test without this option to exclude screen capture work.
 
 ```sh
 app=target/bundle/Upscayl.app/Contents/MacOS/Upscayl

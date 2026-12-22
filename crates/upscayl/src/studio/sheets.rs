@@ -474,7 +474,7 @@ impl Studio {
                                 .text_size(px(12.)),
                         )
                     })
-                    .when(info.is_some(), |v| {
+                    .when(self.scanned && info.is_some(), |v| {
                         let model = model.clone();
                         let icon = if local {
                             Icon::HardDrive
@@ -491,7 +491,7 @@ impl Studio {
                                 .size(px(23.))
                                 .on_click(click(cx, move |s, _, cx| {
                                     if local {
-                                        cx.reveal_path(&model.path(&s.paths.models, small));
+                                        cx.reveal_path(&model.local_path(&s.paths.models, small));
                                     } else {
                                         s.install(vec![(model.clone(), small)], cx);
                                     }
@@ -558,7 +558,7 @@ impl Studio {
                         .press(|s, _, cx| s.pick(Pick::ModelDir, cx)),
                 )
                 .child(spacer())
-                .when(!missing.is_empty(), |r| {
+                .when(self.scanned && !missing.is_empty(), |r| {
                     r.child(
                         Widgets::new(t, cx)
                             .button("install-all", "Install all", 123.)

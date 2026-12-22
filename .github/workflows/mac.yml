@@ -47,9 +47,11 @@ jobs:
           restore-keys: mac-${{ matrix.os }}-rust-
       - name: Package the native app
         run: |
-          cargo bundle
-          app=target/bundle/Upscayl.app
+          cargo bundle --with-models
+          app=target/bundle-offline/Upscayl.app
           codesign --verify --deep --strict "$app"
+          test -s "$app/Contents/Resources/Models/LICENSE"
+          test -s "$app/Contents/Resources/Models/ATTRIBUTION.md"
           file "$app/Contents/MacOS/Upscayl"
           ditto -c -k --sequesterRsrc --keepParent "$app" "Upscayl-macOS-${{ matrix.os }}-arm64.zip"
       - name: Upload app
@@ -58,38 +60,51 @@ jobs:
           name: Upscayl-macOS-${{ matrix.os }}-arm64
           path: Upscayl-macOS-${{ matrix.os }}-arm64.zip
           if-no-files-found: error
-      - name: Exercise Core ML
-        run: |
-          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
-          "$exe" models --download all
-          "$exe" benchmark --model clean --engine coreml
       - name: Time first launch and five repeat launches
         timeout-minutes: 3
         run: |
           set -eo pipefail
           mkdir -p target/profile
-          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
+          exe=target/bundle-offline/Upscayl.app/Contents/MacOS/Upscayl
           for run in 1 2 3 4 5 6; do
             /usr/bin/time -p "$exe" profile-ui --startup-only --report "target/profile/launch-$run.json" 2>&1 | tee -a target/profile/startup.log
             test -s "target/profile/launch-$run.json"
           done
           "$exe" profile-ui --startup-only --input crates/upscayl/assets/alpine-lake.jpg --report target/profile/photo.json
           test -s target/profile/photo.json
-      - name: Profile the window and capture native controls
+      - name: Verify the four bundled models with an empty cache
+        run: |
+          set -eo pipefail
+          exe=target/bundle-offline/Upscayl.app/Contents/MacOS/Upscayl
+          test ! -e "$UPSCAYL_MODELS_DIR"
+          "$exe" models | tee target/profile/models.log
+          test "$(grep -c 'installed$' target/profile/models.log)" -eq 4
+          "$exe" benchmark --model clean --engine coreml
+          "$exe" benchmark --model fast --engine coreml --scale 2
+          test ! -e "$UPSCAYL_MODELS_DIR"
+      - name: Measure Core ML and frame timing without screen capture
+        timeout-minutes: 4
+        run: |
+          set -eo pipefail
+          exe=target/bundle-offline/Upscayl.app/Contents/MacOS/Upscayl
+          "$exe" profile-ui --wide --frames 240 --report target/profile/metrics.json 2>&1 | tee target/profile/gestures.log
+          test -s target/profile/metrics.json
+          grep -F '"engine": "Core ML"' target/profile/metrics.json
+      - name: Verify the native controls and capture both windows
         timeout-minutes: 5
         run: |
           set -eo pipefail
           mkdir -p target/profile
-          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
-          "$exe" profile-ui --wide --frames 240 --screenshots target/profile --report target/profile/metrics.json 2>&1 | tee target/profile/session.log
-          test -s target/profile/metrics.json
-          for control in double try zoom format quality upscale display comparison preferences lens-size appearance close-sheet comparison-compact; do
+          exe=target/bundle-offline/Upscayl.app/Contents/MacOS/Upscayl
+          "$exe" profile-ui --wide --frames 24 --screenshots target/profile --report target/profile/captures.json 2>&1 | tee target/profile/session.log
+          test -s target/profile/captures.json
+          for control in double try zoom format quality upscale display comparison preferences lens-size appearance tile metadata close-sheet comparison-compact; do
             grep -F "Exercised AppKit control $control" target/profile/session.log
           done
           for check in "separate Settings NSWindow" "Settings window reuse" "Settings native close" "Settings Cmd-W"; do
             grep -F "Verified $check" target/profile/session.log
           done
-          for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side 06-Models 07-Compact; do
+          for scene in 01-Welcome 02-Comparison 03-Lens 04-Settings 05-Side-by-side 06-Models 07-Compact 08-Processing 09-Output; do
             test -s "target/profile/$scene.png"
             sips -g pixelWidth -g pixelHeight "target/profile/$scene.png"
           done
@@ -107,5 +122,6 @@ jobs:
           cargo typecheck
           cargo lint
           cargo tests
+          target/bundle-offline/Upscayl.app/Contents/MacOS/Upscayl models --download all
           cargo test-images
           cargo test --locked --release -p upscayl-core --lib files::apple::tests -- --nocapture

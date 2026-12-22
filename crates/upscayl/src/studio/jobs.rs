@@ -84,12 +84,10 @@ impl Studio {
         cx.spawn(async move |this, cx| {
             let installed = task.await;
             let _ = this.update(cx, |s, cx| {
-                if id == s.scan_id {
+                if id == s.scan_id && (!s.scanned || s.installed != installed) {
                     s.scanned = true;
-                    if s.installed != installed {
-                        s.installed = installed;
-                        cx.notify();
-                    }
+                    s.installed = installed;
+                    cx.notify();
                 }
             });
         })
@@ -198,6 +196,10 @@ impl Studio {
                 },
                 cx,
             );
+            return;
+        }
+        if !self.scanned {
+            self.toast("Checking installed models…", cx);
             return;
         }
         if self.entries.len() == 1

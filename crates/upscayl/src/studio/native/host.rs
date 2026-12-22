@@ -300,15 +300,38 @@ impl Widget {
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(128., 48.)),
         );
         view.setWantsLayer(true);
-        control.setFrame(NSRect::new(
-            NSPoint::new(x, y),
-            NSSize::new(128. - 2. * x, 48. - 2. * y),
-        ));
-        control.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        view.addSubview(control);
+        let resize = NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable;
+        let size = NSSize::new(128. - 2. * x, 48. - 2. * y);
+        control.setAutoresizingMask(resize);
+        if available!(macos = 26.0)
+            && !available!(macos = 27.0)
+            && matches!(spec, Control::Tool { .. } | Control::Button { .. })
+        {
+            let clip = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(
+                    NSPoint::new(x - 1., y - 1.),
+                    NSSize::new(size.width + 2., size.height + 2.),
+                ),
+            );
+            clip.setWantsLayer(true);
+            clip.setAutoresizingMask(resize);
+            if let Some(layer) = clip.layer() {
+                layer.setCornerRadius(if matches!(spec, Control::Tool { .. }) {
+                    13.
+                } else {
+                    20.
+                });
+                layer.setMasksToBounds(true);
+            }
+            control.setFrame(NSRect::new(NSPoint::new(1., 1.), size));
+            clip.addSubview(control);
+            view.addSubview(&clip);
+        } else {
+            control.setFrame(NSRect::new(NSPoint::new(x, y), size));
+            view.addSubview(control);
+        }
         view
     }
 
@@ -574,18 +597,6 @@ impl Host {
         }
         let container = widget.container(spec, mtm);
         let view = unsafe { NativeView::new(NonNull::from(&*container).cast(), window, cx) }?;
-        if available!(macos = 26.0)
-            && !available!(macos = 27.0)
-            && matches!(spec, Control::Tool { .. } | Control::Button { .. })
-            && let Some(layer) = container.layer()
-        {
-            layer.setCornerRadius(if matches!(spec, Control::Tool { .. }) {
-                14.
-            } else {
-                19.
-            });
-            layer.setMasksToBounds(true);
-        }
         widget.theme(&container, light, background);
         view.set_background(background, cx);
         unsafe {

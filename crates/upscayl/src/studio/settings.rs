@@ -10,7 +10,7 @@ use gpui::{
 };
 use upscayl_core::Engine;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     General,
@@ -19,6 +19,30 @@ pub(super) enum Tab {
     Keys,
     Activity,
     Adapters,
+}
+
+impl Tab {
+    const PAGES: [(Self, &'static str, Icon); 5] = [
+        (Tab::General, "General", Icon::Settings),
+        (Tab::Processing, "Processing", Icon::Cpu),
+        (Tab::Output, "Output", Icon::Folder),
+        (Tab::Keys, "Shortcuts", Icon::Keyboard),
+        (Tab::Activity, "Activity", Icon::ListChecks),
+    ];
+
+    fn section(self) -> Self {
+        if self == Self::Adapters {
+            Self::Processing
+        } else {
+            self
+        }
+    }
+
+    fn relative(self, previous: bool) -> Self {
+        let count = Self::PAGES.len();
+        let current = self.section() as usize;
+        Self::PAGES[(current + if previous { count - 1 } else { 1 }) % count].0
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +130,13 @@ impl SettingsWindow {
         let key = &event.keystroke;
         let primary = key.modifiers.platform || key.modifiers.control;
         let command = match (primary, key.key.as_str()) {
+            (_, "tab") if key.modifiers.control => {
+                let _ = self.editor.update(cx, |s, cx| {
+                    s.select_tab(s.settings.tab.relative(key.modifiers.shift), cx)
+                });
+                cx.stop_propagation();
+                return;
+            }
             (_, "escape")
                 if self
                     .editor
@@ -312,7 +343,7 @@ impl Studio {
             .child(row().child("Lens size").child(spacer()).child(lens))
             .child(controls.toggle(
                 "notifications",
-                "Notify when processing finishes in background",
+                "Notify when finished in background",
                 p.notifications,
                 |s, value| s.prefs.notifications = value,
             ))
@@ -426,9 +457,9 @@ impl Studio {
             .into_iter()
             .filter(|e| e.supported());
         let detail = if Engine::HAS_COREML {
-            "Automatic uses Core ML on Apple silicon and falls back to the CPU if needed."
+            "Automatic tries Core ML first, then the CPU."
         } else if Engine::HAS_GPU {
-            "Automatic uses a hardware GPU when available and falls back to the CPU if needed."
+            "Automatic tries the GPU first, then the CPU."
         } else {
             "Automatic uses the CPU on this device."
         };
@@ -467,10 +498,8 @@ impl Studio {
                 Ok(()) => cx.open_with_system(&s.paths.models),
                 Err(e) => s.settings_message(e.to_string(), cx),
             });
-        let tile_info =
-            "Smaller tiles use less memory. Each engine limits the tile size to fit the model.";
-        let tta_info =
-            "Average eight orientations to reduce artifacts. This takes about eight times longer.";
+        let tile_info = "Smaller tiles use less memory.";
+        let tta_info = "Averages eight views to reduce artifacts. Takes about 8× longer.";
         content
             .child(
                 column()
@@ -520,8 +549,8 @@ impl Studio {
             p.options.overwrite,
             |s, value| s.prefs.options.overwrite = value,
         );
-        let metadata_info = "Keep supported EXIF and ICC data. EXIF may include the location where a photo was taken.";
-        let overwrite_info = "Replace files with matching output names. Leave this off to save a numbered copy each time.";
+        let metadata_info = "Includes EXIF and ICC data. EXIF can reveal the photo’s location.";
+        let overwrite_info = "Leave off to save a numbered copy when a filename matches.";
         content
             .gap(px(23.))
             .child(folder)
@@ -557,6 +586,7 @@ impl Studio {
             ("Fit or actual size", "0  /  1".into()),
             ("Show or hide sidebar", format!("{MOD}B")),
             ("Open settings", format!("{MOD},")),
+            ("Next settings page", "Ctrl+Tab".into()),
             ("Show shortcuts", "F1".into()),
             ("Toggle full screen", "F11".into()),
             ("Close window", format!("{MOD}W")),
@@ -613,18 +643,8 @@ impl Studio {
 
     fn preferences(&self, t: Theme, cx: &Context<Self>) -> Div {
         let tab = self.settings.tab;
-        let tabs = [
-            (Tab::General, "General", Icon::Settings),
-            (Tab::Processing, "Processing", Icon::Cpu),
-            (Tab::Output, "Output", Icon::Folder),
-            (Tab::Keys, "Shortcuts", Icon::Keyboard),
-            (Tab::Activity, "Activity", Icon::ListChecks),
-        ];
-        let selected = if tab == Tab::Adapters {
-            Tab::Processing
-        } else {
-            tab
-        };
+        let tabs = Tab::PAGES;
+        let selected = tab.section();
         let nav = column()
             .w(px(170.))
             .h_full()
@@ -703,5 +723,22 @@ impl Studio {
                 v.child(t.small("Available when processing finishes"))
             });
         row().size_full().child(nav).child(right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tab;
+
+    #[test]
+    fn cycling_settings_follows_the_sidebar_in_either_direction() {
+        for (i, (tab, _, _)) in Tab::PAGES.into_iter().enumerate() {
+            assert_eq!(tab as usize, i);
+            assert_eq!(tab.relative(false).relative(true), tab);
+            assert_eq!(tab.relative(true).relative(false), tab);
+        }
+        assert_eq!(Tab::Activity.relative(false), Tab::General);
+        assert_eq!(Tab::Adapters.relative(false), Tab::Output);
+        assert_eq!(Tab::Adapters.relative(true), Tab::General);
     }
 }

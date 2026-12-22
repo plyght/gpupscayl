@@ -32,20 +32,46 @@ impl Host {
             other => bail!("Packaging is unavailable on {other}"),
         }
     }
+
+    fn models(self, bundle: &Path) -> PathBuf {
+        match self {
+            Self::Mac => bundle.join("Contents/Resources/Models"),
+            Self::Linux | Self::Windows => bundle.join("Models"),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Options {
+    no_build: bool,
+    with_models: bool,
+}
+
+impl Options {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>> {
+        let mut options = Self::default();
+        for flag in args {
+            match flag.to_str() {
+                Some("--no-build") if !options.no_build => options.no_build = true,
+                Some("--with-models") if !options.with_models => options.with_models = true,
+                Some("-h" | "--help") => return Ok(None),
+                _ => bail!(
+                    "Unknown or repeated option {}. Run cargo bundle --help.",
+                    flag.display()
+                ),
+            }
+        }
+        Ok(Some(options))
+    }
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let build = match args.as_slice() {
-        [] => true,
-        [flag] if flag == "--no-build" => false,
-        [flag] if flag == "-h" || flag == "--help" => {
-            println!(
-                "cargo bundle [--no-build]\nBuild and package Upscayl for this computer. Use --no-build to package an existing release."
-            );
-            return Ok(());
-        }
-        _ => bail!("Run cargo bundle or cargo bundle --no-build"),
+    let Some(options) = Options::parse(env::args_os().skip(1))? else {
+        println!("cargo bundle [--no-build] [--with-models]");
+        println!("Build and package Upscayl for this computer in target/bundle.");
+        println!("  --no-build     Package an existing release.");
+        println!("  --with-models  Download and package PULSE models in target/bundle-offline.");
+        return Ok(());
     };
     let host = Host::current()?;
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,11 +82,11 @@ fn main() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace.join("target"));
     let target = std::path::absolute(target)?;
-    if build {
+    if !options.no_build {
         let precompile = host == Host::Mac && metal_toolchain().unwrap_or(false);
         run(&mut release_build(host, workspace, &target, precompile))?;
     }
-    let path = package(&target, host)?;
+    let path = package(&target, host, options.with_models)?;
     println!("{}", path.display());
     Ok(())
 }
@@ -138,7 +164,7 @@ fn executable(path: &Path) -> Result<()> {
 fn macos(stage: &Path, bundle: &Path) -> Result<()> {
     let contents = bundle.join("Contents");
     let resources = contents.join("Resources");
-    fs::create_dir(&resources)?;
+    fs::create_dir_all(&resources)?;
     let info = contents.join("Info.plist");
     fs::write(&info, metadata::plist())?;
     run(Command::new("/usr/bin/plutil").arg("-lint").arg(info))?;
@@ -156,7 +182,26 @@ fn macos(stage: &Path, bundle: &Path) -> Result<()> {
         .arg(bundle))
 }
 
-fn package(target: &Path, host: Host) -> Result<PathBuf> {
+fn bundle_root(target: &Path, with_models: bool) -> Result<PathBuf> {
+    let root = target.canonicalize()?.join(if with_models {
+        "bundle-offline"
+    } else {
+        "bundle"
+    });
+    if let Err(error) = fs::create_dir(&root)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    ensure!(
+        fs::symlink_metadata(&root)?.is_dir(),
+        "Expected a directory at {}",
+        root.display()
+    );
+    Ok(root)
+}
+
+fn package(target: &Path, host: Host, with_models: bool) -> Result<PathBuf> {
     let binary = if host == Host::Windows {
         "upscayl.exe"
     } else {
@@ -174,17 +219,7 @@ fn package(target: &Path, host: Host) -> Result<PathBuf> {
         "Invalid release binary at {}",
         source.display()
     );
-    let root = target.canonicalize()?.join("bundle");
-    if let Err(error) = fs::create_dir(&root)
-        && error.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(error.into());
-    }
-    ensure!(
-        fs::symlink_metadata(&root)?.is_dir(),
-        "Expected a directory at {}",
-        root.display()
-    );
+    let root = bundle_root(target, with_models)?;
     let name = if host == Host::Mac {
         "Upscayl.app"
     } else {
@@ -204,6 +239,11 @@ fn package(target: &Path, host: Host) -> Result<PathBuf> {
     fs::copy(&source, &program)
         .with_context(|| format!("Could not package {}", source.display()))?;
     executable(&program)?;
+    if with_models {
+        let models = host.models(&bundle);
+        fs::create_dir_all(&models)?;
+        upscayl_models::package_pulse(&models).context("Could not bundle PULSE models")?;
+    }
     match host {
         Host::Mac => macos(stage.path(), &bundle)?,
         Host::Linux => {

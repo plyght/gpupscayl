@@ -250,7 +250,9 @@ impl Studio {
                         .font_weight(FontWeight::MEDIUM)
                         .flex_1(),
                 )
-                .when(!installed, |v| v.child(t.glyph(Icon::CloudDownload, 14.)))
+                .when(self.scanned && !installed, |v| {
+                    v.child(t.glyph(Icon::CloudDownload, 14.))
+                })
                 .child(t.glyph(Icon::ChevronsUpDown, 14.))
                 .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Models))),
         )
@@ -412,13 +414,13 @@ impl Studio {
         }
         let options = &self.prefs.options;
         let amount = self.entries.len();
-        let has_model = self.installed(&options.model, options.scale.small());
+        let has_model = !self.scanned || self.installed(&options.model, options.scale.small());
         let install = !has_model && options.model.website().is_some();
         let choose = !has_model && !install;
         if amount == 0 && has_model {
             return div();
         }
-        let inactive = self.loading;
+        let inactive = self.loading || !self.scanned;
         let action = if choose {
             "Choose model".to_owned()
         } else if install && amount == 0 {

@@ -437,6 +437,21 @@ impl Session {
                 == crate::prefs::Appearance::Light),
             "Settings did not update the main window's appearance"
         );
+        mac::shortcut(&mut settings, "ctrl-tab")?;
+        interact(&mut settings, "tile", mac::Interaction::Select(2)).await?;
+        ensure!(
+            editor.read_with(cx, |s, _| s.prefs.options.tile_size == 128),
+            "Tile selection did not reach the editor"
+        );
+        self.capture(&mut settings, "08-Processing").await?;
+        mac::shortcut(&mut settings, "ctrl-tab")?;
+        interact(&mut settings, "metadata", mac::Interaction::Toggle(true)).await?;
+        ensure!(
+            editor.read_with(cx, |s, _| s.prefs.options.copy_metadata),
+            "The metadata switch did not reach the editor"
+        );
+        interact(&mut settings, "metadata", mac::Interaction::Toggle(false)).await?;
+        self.capture(&mut settings, "09-Output").await?;
         mac::close_settings(&mut settings)?;
         mac::wait_for_close(cx, main_id, id).await?;
         eprintln!("Verified Settings native close");

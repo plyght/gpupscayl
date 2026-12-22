@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn packaging_options_are_independent_and_reject_invalid_flags() {
+    let parse = |flags: &[&str]| Options::parse(flags.iter().map(OsString::from));
+    for (flags, no_build, with_models) in [
+        (&[][..], false, false),
+        (&["--no-build"], true, false),
+        (&["--with-models"], false, true),
+        (&["--no-build", "--with-models"], true, true),
+        (&["--with-models", "--no-build"], true, true),
+    ] {
+        assert_eq!(
+            parse(flags).unwrap(),
+            Some(Options {
+                no_build,
+                with_models
+            })
+        );
+    }
+    assert_eq!(parse(&["-h"]).unwrap(), None);
+    assert_eq!(parse(&["--with-models", "--help"]).unwrap(), None);
+    assert!(parse(&["--unknown"]).is_err());
+    assert!(parse(&["--with-models", "--with-models"]).is_err());
+    assert!(parse(&["--no-build", "--no-build"]).is_err());
+}
+
+#[test]
+fn offline_packages_have_their_own_root_and_host_specific_model_directory() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let root = target.path().canonicalize()?;
+    let offline = bundle_root(&root, true)?;
+    assert_eq!(offline, root.join("bundle-offline"));
+    assert!(!root.join("bundle").exists());
+    assert_eq!(bundle_root(&root, false)?, root.join("bundle"));
+    let app = offline.join("Upscayl.app");
+    assert_eq!(
+        Host::Mac.models(&app),
+        app.join("Contents/Resources/Models")
+    );
+    let app = offline.join("Upscayl");
+    for host in [Host::Linux, Host::Windows] {
+        assert_eq!(host.models(&app), app.join("Models"));
+    }
+    Ok(())
+}
+
+#[test]
+fn repackaging_keeps_unrelated_files_inside_model_directories() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let root = bundle_root(target.path(), true)?;
+    let old = root.join("Upscayl");
+    let stage = tempfile::tempdir_in(&root)?;
+    let new = stage.path().join("Upscayl");
+    for bundle in [&old, &new] {
+        fs::create_dir_all(Host::Linux.models(bundle))?;
+    }
+    let image = old.join("Models/saved.png");
+    icon::render(32).save(&image)?;
+    assert!(publish(stage, &new, &old).is_err());
+    assert_eq!(image::image_dimensions(image)?, (32, 32));
+    assert_eq!(fs::read_dir(root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn precompiles_shaders_only_for_macs_with_the_metal_toolchain() {
     for host in [Host::Mac, Host::Linux, Host::Windows] {
         for compiler in [false, true] {
@@ -105,15 +168,17 @@ fn existing_release() -> TempDir {
 #[test]
 fn repackaging_preserves_unrelated_files_and_prior_releases() {
     let dir = existing_release();
-    let output = package(dir.path(), Host::Linux).unwrap();
+    let output = package(dir.path(), Host::Linux, false).unwrap();
+    assert!(!output.join("Models").exists());
+    assert!(!dir.path().join("bundle-offline").exists());
     let launcher = output.join("org.upscayl.GPUI.desktop");
     let original = fs::read(&launcher).unwrap();
     fs::write(&launcher, b"").unwrap();
-    assert_eq!(package(dir.path(), Host::Linux).unwrap(), output);
+    assert_eq!(package(dir.path(), Host::Linux, false).unwrap(), output);
     assert_eq!(fs::read(&launcher).unwrap(), original);
     let exported = output.join("saved.png");
     fs::copy(output.join("org.upscayl.GPUI.png"), &exported).unwrap();
-    assert!(package(dir.path(), Host::Linux).is_err());
+    assert!(package(dir.path(), Host::Linux, false).is_err());
     assert_eq!(image::image_dimensions(exported).unwrap(), (512, 512));
     assert_eq!(fs::read(launcher).unwrap(), original);
     assert_eq!(fs::read_dir(dir.path().join("bundle")).unwrap().count(), 1);
@@ -125,8 +190,10 @@ fn a_redirected_bundle_cannot_replace_another_folder() {
     use std::os::unix::fs::symlink;
     let dir = existing_release();
     let elsewhere = tempfile::tempdir().unwrap();
-    symlink(elsewhere.path(), dir.path().join("bundle")).unwrap();
-    assert!(package(dir.path(), Host::Linux).is_err());
+    for (root, with_models) in [("bundle", false), ("bundle-offline", true)] {
+        symlink(elsewhere.path(), dir.path().join(root)).unwrap();
+        assert!(bundle_root(dir.path(), with_models).is_err());
+    }
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
@@ -135,7 +202,7 @@ fn a_redirected_bundle_cannot_replace_another_folder() {
 fn published_mac_bundles_keep_their_local_signature() {
     let dir = existing_release();
     for _ in 0..2 {
-        let app = package(dir.path(), Host::Mac).unwrap();
+        let app = package(dir.path(), Host::Mac, false).unwrap();
         let contents = app.join("Contents");
         assert!(contents.join("MacOS/Upscayl").is_file());
         assert!(contents.join("Resources/Upscayl.icns").is_file());
@@ -156,7 +223,7 @@ fn windows_keeps_the_executable_and_icon_together() {
     let dir = existing_release();
     let source = dir.path().join("release/upscayl.exe");
     fs::rename(dir.path().join("release/upscayl"), &source).unwrap();
-    let output = package(dir.path(), Host::Windows).unwrap();
+    let output = package(dir.path(), Host::Windows, false).unwrap();
     assert_eq!(
         fs::metadata(output.join("Upscayl.exe")).unwrap().len(),
         fs::metadata(source).unwrap().len()

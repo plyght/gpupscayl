@@ -12,6 +12,63 @@ use std::{
 use tempfile::NamedTempFile;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+const PULSE_RELEASE: &str =
+    "https://huggingface.co/Phips/PULSE/resolve/88198f08a21166c9b934cdca4760eaf1a250cb9d";
+
+fn https() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_connect(Some(Duration::from_secs(12)))
+        .timeout_global(Some(Duration::from_secs(120)))
+        .https_only(true)
+        .build()
+        .new_agent()
+}
+
+pub fn package_pulse(folder: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(folder)?.is_dir() && fs::read_dir(folder)?.next().is_none(),
+        "Expected an empty model staging directory"
+    );
+    let client = https();
+    for (name, expected) in [
+        (
+            "LICENSE",
+            "d16d4d07fd524bf5fb633e6677adee564cfecfcbd49df1870eec946334815f50",
+        ),
+        (
+            "ATTRIBUTION.md",
+            "24afac4c03337316f37e1c152369eea8c2960227063970d0fdd89dab8ec3c15c",
+        ),
+    ] {
+        let mut response = client.get(format!("{PULSE_RELEASE}/{name}")).call()?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_to_vec()?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == expected,
+            "Unexpected PULSE {name}"
+        );
+        fs::write(folder.join(name), &bytes)?;
+    }
+    let cancel = AtomicBool::new(false);
+    for (model, small) in
+        variants().filter(|(model, _)| matches!(model, Model::Clean | Model::Fast))
+    {
+        let file = model.artifact(small).context("No PULSE release file")?;
+        file.download(&client, folder, &cancel, &mut |_| {})
+            .with_context(|| format!("Could not package {}", file.filename))?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Model {
@@ -178,8 +235,19 @@ impl Model {
         }
     }
 
-    pub fn available(&self, root: &Path, small: bool) -> bool {
+    pub fn local_path(&self, root: &Path, small: bool) -> PathBuf {
         let path = self.path(root, small);
+        if matches!(self, Self::Clean | Self::Fast)
+            && !path.try_exists().unwrap_or(true)
+            && let Some(bundled) = self.artifact(small).and_then(|file| file.bundled())
+        {
+            return bundled;
+        }
+        path
+    }
+
+    pub fn available(&self, root: &Path, small: bool) -> bool {
+        let path = self.local_path(root, small);
         self.artifact(small)
             .map_or_else(|| path.is_file(), |file| file.verify(&path).is_ok())
     }
@@ -192,7 +260,11 @@ impl Model {
         cancel: &AtomicBool,
         mut progress: impl FnMut(f32),
     ) -> Result<PathBuf> {
-        let path = self.path(root, small);
+        let path = if download {
+            self.path(root, small)
+        } else {
+            self.local_path(root, small)
+        };
         if let Some(file) = self.artifact(small) {
             if let Err(error) = file.verify(&path) {
                 if !download && path.exists() {
@@ -211,15 +283,14 @@ impl Model {
                     file.filename,
                     root.display()
                 );
-                file.download(root, cancel, &mut progress)
-                    .with_context(|| {
-                        format!(
-                            "Could not install {}. For offline use, place {} in {}",
-                            self.title(),
-                            file.filename,
-                            root.display()
-                        )
-                    })?;
+                file.install(root, cancel, &mut progress).with_context(|| {
+                    format!(
+                        "Could not install {}. For offline use, place {} in {}",
+                        self.title(),
+                        file.filename,
+                        root.display()
+                    )
+                })?;
             }
         } else {
             ensure!(
@@ -240,7 +311,7 @@ impl Artifact {
                 self.filename
             ),
             Source::Pulse(model) => format!(
-                "https://huggingface.co/Phips/PULSE/resolve/88198f08a21166c9b934cdca4760eaf1a250cb9d/models/{model}/{}x_pretrain.safetensors",
+                "{PULSE_RELEASE}/models/{model}/{}x_pretrain.safetensors",
                 self.scale
             ),
         }
@@ -270,26 +341,49 @@ impl Artifact {
         Ok(())
     }
 
-    fn download(
+    fn packaged_path(&self, executable: &Path) -> Option<PathBuf> {
+        if !matches!(self.source, Source::Pulse(_)) {
+            return None;
+        }
+        let root = executable.parent()?;
+        let resources = if root.ends_with("Contents/MacOS") {
+            root.parent()?.join("Resources")
+        } else {
+            root.to_owned()
+        };
+        Some(resources.join("Models").join(self.filename))
+    }
+
+    fn bundled(&self) -> Option<PathBuf> {
+        self.packaged_path(&std::env::current_exe().ok()?)
+            .filter(|p| p.is_file())
+    }
+
+    fn install(
         &self,
         root: &Path,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(f32),
     ) -> Result<()> {
         ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+        if let Some(path) = self.bundled()
+            && self.verify(&path).is_ok()
+        {
+            fs::create_dir_all(root)?;
+            return self.receive(root, fs::File::open(path)?, cancel, progress);
+        }
+        self.download(&https(), root, cancel, progress)
+    }
+
+    fn download(
+        &self,
+        agent: &ureq::Agent,
+        root: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<()> {
+        ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
         fs::create_dir_all(root)?;
-        let agent = ureq::Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_connect(Some(Duration::from_secs(12)))
-            .timeout_global(Some(Duration::from_secs(120)))
-            .https_only(true)
-            .build()
-            .new_agent();
         let mut response = agent.get(self.url()).call()?;
         self.receive(root, response.body_mut().as_reader(), cancel, progress)
     }
@@ -380,6 +474,38 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), b"original");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn offline_models_follow_the_app_when_moved() {
+        let file = Model::Clean.artifact(false).unwrap();
+        let executable = Path::new("Applications/Upscayl.app/Contents/MacOS/Upscayl");
+        assert_eq!(
+            file.packaged_path(executable).unwrap(),
+            Path::new("Applications/Upscayl.app/Contents/Resources/Models").join(file.filename)
+        );
+        for program in ["portable/upscayl", "portable/Upscayl.exe"] {
+            assert_eq!(
+                file.packaged_path(Path::new(program)).unwrap(),
+                Path::new("portable/Models").join(file.filename)
+            );
+        }
+        assert!(
+            Model::Anime
+                .artifact(false)
+                .unwrap()
+                .packaged_path(executable)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn packaging_refuses_to_touch_nonempty_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("LICENSE");
+        fs::write(&path, b"preserve").unwrap();
+        assert!(package_pulse(dir.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"preserve");
     }
 
     #[test]
