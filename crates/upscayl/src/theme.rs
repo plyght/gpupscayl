@@ -1,32 +1,16 @@
+mod icons;
+
 use crate::prefs::Appearance;
 use gpui::{
-    AssetSource, Div, ElementId, FontWeight, Hsla, MouseButton, Role, SharedString, Stateful, Svg,
-    Window, WindowAppearance, WindowControlArea, div, prelude::*, px, rgb, svg,
+    Div, ElementId, FontWeight, Hsla, MouseButton, Role, SharedString, Stateful, Svg, Window,
+    WindowAppearance, WindowControlArea, div, prelude::*, px, rgb, svg,
 };
-pub use lucide_static_svg::Icon;
-use std::borrow::Cow;
+pub use icons::{Assets, Icon};
 
 pub const TOP: f32 = 48.;
-pub const STATUS: f32 = 34.;
+pub const STATUS: f32 = 38.;
 pub const EDGE: f32 = 10.;
 pub const RADIUS: f32 = 14.;
-
-pub struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        Ok(lucide_static_svg::asset_bytes(path).map(Cow::Borrowed))
-    }
-
-    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(Icon::all()
-            .iter()
-            .map(|i| i.asset_path())
-            .filter(|p| p.starts_with(path))
-            .map(SharedString::from)
-            .collect())
-    }
-}
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -89,7 +73,7 @@ impl Theme {
         self.ink.opacity(value)
     }
     pub fn secondary(self) -> Hsla {
-        self.ink(0.69)
+        self.ink(0.76)
     }
 
     pub fn divider(self) -> Div {
@@ -113,7 +97,9 @@ impl Theme {
             .flex_none()
     }
     pub fn small(self, text: impl Into<SharedString>) -> Div {
-        label(text, 12.).text_color(self.secondary())
+        label(text, 12.)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.secondary())
     }
 
     pub fn icon_btn(
@@ -176,9 +162,7 @@ impl Theme {
             .gap(px(9.))
             .px(px(12.))
             .rounded_full()
-            .border_1()
-            .border_color(self.ink(0.10))
-            .bg(self.ink(0.045))
+            .bg(self.ink(0.065))
             .hover(move |s| s.bg(self.ink(0.09)))
             .active(move |s| s.bg(self.ink(0.14)))
     }
@@ -206,7 +190,7 @@ impl Theme {
             .rounded_full()
             .justify_center()
             .gap(px(6.))
-            .text_size(px(12.))
+            .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .when(active, |s| {
                 s.bg(self.selected).shadow_sm().text_color(self.ink)
@@ -269,7 +253,7 @@ impl Theme {
             .justify_center()
             .rounded(px(5.))
             .bg(self.ink(0.075))
-            .text_size(px(11.))
+            .text_size(px(12.))
             .text_color(self.ink(0.72))
             .child(key.into())
     }
@@ -308,7 +292,7 @@ pub fn label(text: impl Into<SharedString>, size: f32) -> Div {
         .child(text.into())
 }
 pub fn title(text: impl Into<SharedString>) -> Div {
-    label(text, 13.).font_weight(FontWeight::SEMIBOLD)
+    label(text, 14.).font_weight(FontWeight::SEMIBOLD)
 }
 
 pub fn draggable() -> Div {
@@ -324,7 +308,7 @@ pub fn draggable() -> Div {
         })
 }
 
-struct Tip(Theme, SharedString);
+pub(crate) struct Tip(pub(crate) Theme, pub(crate) SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

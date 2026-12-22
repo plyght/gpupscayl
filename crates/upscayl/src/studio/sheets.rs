@@ -1,24 +1,12 @@
 use super::{browser::overlay, controls::model_icon, *};
-use crate::prefs::Appearance;
 use gpui::{ClipboardItem, Div, FontWeight, Stateful};
-use upscayl_core::{Engine, Scale};
+use upscayl_core::Scale;
 use upscayl_models::{MODELS, Model};
 
 pub(super) const ZOOM_LEVELS: [u16; 8] = [0, 25, 50, 100, 150, 200, 400, 800];
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Tab {
-    General,
-    Processing,
-    Output,
-    Keys,
-    Activity,
-}
-
 pub(super) enum Sheet {
     Error(String),
-    Settings(Tab),
-    Adapters,
     Recent,
     Quit,
     Models,
@@ -101,17 +89,15 @@ fn dialog(t: Theme, text: &'static str, width: f32, cx: &Context<Studio>) -> Div
             .pl(px(4.))
             .child(label(text, 16.).font_weight(FontWeight::SEMIBOLD))
             .child(spacer())
-            .child(Widgets::new(t, cx).tool(
-                "close-sheet",
-                Icon::X,
-                "xmark",
-                "Close  Esc",
-                |s, _, _| s.sheet = None,
-            )),
+            .child(
+                Widgets::new(t, cx).tool("close-sheet", Icon::X, "Close  Esc", |s, _, _| {
+                    s.sheet = None
+                }),
+            ),
     )
 }
 
-fn help(t: Theme, text: impl Into<gpui::SharedString>) -> Div {
+pub(super) fn help(t: Theme, text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(18.))
@@ -169,9 +155,6 @@ impl Studio {
         let key = &event.keystroke;
         let primary = key.modifiers.platform || key.modifiers.control;
         match (key.key.as_str(), self.sheet.as_mut()) {
-            ("escape", Some(Sheet::Adapters)) => {
-                self.sheet = Some(Sheet::Settings(Tab::Processing))
-            }
             ("escape", _) => self.sheet = None,
             ("enter" | "return", Some(Sheet::Resize(_))) => self.apply_size(),
             ("enter" | "return", Some(Sheet::Error(_))) => self.sheet = None,
@@ -226,8 +209,6 @@ impl Studio {
         let card = match sheet {
             Sheet::Error(message) => self.error_dialog(message, t, cx),
             Sheet::Quit => self.quit_dialog(t, cx),
-            Sheet::Settings(tab) => self.preferences(*tab, t, cx),
-            Sheet::Adapters => self.adapter_list(t, max_h, cx),
             Sheet::Recent => self.recents(t, max_h, cx),
             Sheet::Models => self.model_list(t, max_h, cx),
             Sheet::Resize(input) => self.resize_dialog(input, t, cx),
@@ -254,7 +235,7 @@ impl Studio {
                     .child(
                         Widgets::new(t, cx)
                             .button("copy-error", "Copy details", 136.)
-                            .icon(Icon::Copy, "doc.on.doc")
+                            .icon(Icon::Copy)
                             .press(move |s, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 s.sheet = None;
@@ -390,7 +371,6 @@ impl Studio {
             Widgets::new(t, cx).tool(
                 if increase { "step-up" } else { "step-down" },
                 if increase { Icon::Plus } else { Icon::Minus },
-                if increase { "plus" } else { "minus" },
                 if increase { "Increase" } else { "Decrease" },
                 move |s, _, _| {
                     if let Some(Sheet::Resize(v)) = &mut s.sheet {
@@ -491,7 +471,7 @@ impl Studio {
                     .when_some(info, |v, f| {
                         v.child(
                             t.small(format!("{}×   {}", f.scale, f.size_label()))
-                                .text_size(px(11.)),
+                                .text_size(px(12.)),
                         )
                     })
                     .when(info.is_some(), |v| {
@@ -568,13 +548,13 @@ impl Studio {
                 .child(
                     Widgets::new(t, cx)
                         .button("import-model", "Import PULSE…", 153.)
-                        .icon(Icon::Import, "square.and.arrow.down")
+                        .icon(Icon::Import)
                         .press(|s, _, cx| s.pick(Pick::Models, cx)),
                 )
                 .child(
                     Widgets::new(t, cx)
                         .button("import-folder", "Add folder…", 141.)
-                        .icon(Icon::FolderPlus, "folder.badge.plus")
+                        .icon(Icon::FolderPlus)
                         .press(|s, _, cx| s.pick(Pick::ModelDir, cx)),
                 )
                 .child(spacer())
@@ -582,7 +562,7 @@ impl Studio {
                     r.child(
                         Widgets::new(t, cx)
                             .button("install-all", "Install all", 123.)
-                            .icon(Icon::Download, "arrow.down.circle")
+                            .icon(Icon::Download)
                             .press(move |s, _, cx| s.install(missing.clone(), cx)),
                     )
                 })
@@ -635,468 +615,6 @@ impl Studio {
                     }),
             ),
         )
-    }
-
-    fn general_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
-        let p = &self.prefs;
-        let controls = Widgets::new(t, cx);
-        let lens =
-            t.track()
-                .w(px(242.))
-                .children(
-                    [(150, "Small"), (216, "Medium"), (316, "Large")].map(|(n, name)| {
-                        t.segment(name, p.lens_size == n)
-                            .child(name)
-                            .on_click(click(cx, move |s, _, _| s.prefs.lens_size = n))
-                    }),
-                );
-        #[cfg(target_os = "macos")]
-        let lens = row()
-            .w(px(242.))
-            .gap(px(12.))
-            .child(controls.appkit().slider(
-                "lens-size",
-                "Lens size",
-                96..=420,
-                p.lens_size as i32,
-                lens,
-                |s, v| s.prefs.lens_size = v as u32,
-            ))
-            .child(t.small(format!("{} px", p.lens_size)).w(px(48.)));
-        content
-            .child(
-                row().child("Appearance").child(spacer()).child(
-                    controls
-                        .segments(
-                            "appearance",
-                            [
-                                (Appearance::System, "System"),
-                                (Appearance::Light, "Light"),
-                                (Appearance::Dark, "Dark"),
-                            ],
-                            p.appearance,
-                            |s, mode, _| s.prefs.appearance = mode,
-                        )
-                        .w(px(242.)),
-                ),
-            )
-            .child(t.divider())
-            .child(controls.toggle(
-                "labels",
-                "Show comparison labels",
-                p.show_labels,
-                |s, value| s.prefs.show_labels = value,
-            ))
-            .child(row().child("Lens size").child(spacer()).child(lens))
-            .child(t.divider())
-            .child(controls.toggle(
-                "notifications",
-                "Notify when finished in background",
-                p.notifications,
-                |s, value| s.prefs.notifications = value,
-            ))
-            .child(
-                row().mt(px(25.)).child(
-                    Widgets::new(t, cx)
-                        .enabled(!self.busy())
-                        .button("reset-prefs", "Restore defaults", 154.)
-                        .press(|s, _, cx| {
-                            if s.busy() {
-                                return;
-                            }
-                            s.prefs = Preferences {
-                                recent: std::mem::take(&mut s.prefs.recent),
-                                custom_models: std::mem::take(&mut s.prefs.custom_models),
-                                ..Preferences::default()
-                            };
-                            s.sheet = None;
-                            s.viewer.reset();
-                            s.toast("Default settings restored", cx);
-                        }),
-                ),
-            )
-    }
-
-    fn detect_adapters(&mut self, cx: &mut Context<Self>) {
-        if !Engine::HAS_GPU {
-            return;
-        }
-        self.adapters = None;
-        let job = cx
-            .background_executor()
-            .spawn(async { upscayl_core::adapters() });
-        cx.spawn(async move |this, cx| {
-            let adapters = job.await;
-            let _ = this.update(cx, |s, cx| {
-                s.adapters = Some(adapters);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn adapter_list(&self, t: Theme, max_h: f32, cx: &Context<Self>) -> Div {
-        let selected = self.prefs.options.adapter.as_deref();
-        let any = t
-            .menu_row("gpu-default", selected.is_none())
-            .h(px(38.))
-            .child("System choice")
-            .child(spacer())
-            .when(selected.is_none(), |v| v.child(t.glyph(Icon::Check, 15.)))
-            .on_click(click(cx, |s, _, _| {
-                s.prefs.options.adapter = None;
-                s.sheet = Some(Sheet::Settings(Tab::Processing));
-            }));
-        let mut list = column()
-            .id("adapters")
-            .overflow_y_scroll()
-            .max_h(px((max_h - 110.).min(365.)))
-            .gap(px(2.))
-            .child(any);
-        match &self.adapters {
-            Some(devices) if !devices.is_empty() => {
-                list = list.children(devices.iter().enumerate().map(|(i, device)| {
-                    let id = device.id.clone();
-                    let chosen = selected == Some(id.as_str());
-                    let kind = if device.hardware { "GPU" } else { "Software" };
-                    t.menu_row(("adapter", i), chosen)
-                        .h(px(54.))
-                        .child(t.glyph(Icon::Cpu, 15.))
-                        .child(
-                            column()
-                                .min_w_0()
-                                .flex_1()
-                                .child(title(device.name.clone()))
-                                .child(t.small(format!("{kind}  ·  {id}"))),
-                        )
-                        .when(chosen, |v| v.child(t.glyph(Icon::Check, 15.)))
-                        .on_click(click(cx, move |s, _, _| {
-                            s.prefs.options.adapter = Some(id.clone());
-                            s.sheet = Some(Sheet::Settings(Tab::Processing));
-                        }))
-                }));
-            }
-            Some(_) => {
-                list = list.child(help(
-                    t,
-                    "No GPU found. Select Automatic to allow CPU processing.",
-                ))
-            }
-            None => list = list.child(help(t, "Checking for GPUs…")),
-        }
-        dialog(t, "GPU adapter", 470., cx).child(list)
-    }
-
-    fn adapter_field(&self, t: Theme, cx: &Context<Self>) -> Div {
-        let value = match (&self.prefs.options.adapter, &self.adapters) {
-            (None, _) => "System choice",
-            (Some(_), None) => "Checking for GPUs…",
-            (Some(id), Some(devices)) => devices
-                .iter()
-                .find(|d| &d.id == id)
-                .map_or("Unavailable", |d| d.name.as_str()),
-        };
-        row().child("GPU adapter").child(spacer()).child(
-            t.field("gpu-adapter")
-                .w(px(257.))
-                .child(label(value.to_owned(), 12.).flex_1())
-                .child(t.glyph(Icon::ChevronDown, 14.))
-                .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Adapters))),
-        )
-    }
-
-    fn processing_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
-        let p = &self.prefs;
-        let engines = [Engine::Auto, Engine::CoreMl, Engine::Gpu, Engine::Cpu]
-            .into_iter()
-            .filter(|e| e.supported());
-        let detail = if Engine::HAS_COREML {
-            "Automatic uses Core ML on Apple silicon and falls back to the CPU if needed."
-        } else if Engine::HAS_GPU {
-            "Automatic uses a hardware GPU when available and falls back to the CPU if needed."
-        } else {
-            "Automatic uses the CPU on this device."
-        };
-        let controls = Widgets::new(t, cx).enabled(!self.busy());
-        let engine = controls
-            .segments(
-                "engine",
-                engines.map(|e| (e, e.label())),
-                p.options.engine,
-                |s, engine, _| {
-                    s.prefs.options.engine = engine;
-                    if engine != Engine::Gpu {
-                        s.prefs.options.adapter = None;
-                    }
-                },
-            )
-            .w(px(257.));
-        let tiles = controls
-            .segments(
-                "tile",
-                [(0, "Auto"), (64, "64"), (128, "128"), (256, "256")],
-                p.options.tile_size,
-                |s, value, _| s.prefs.options.tile_size = value,
-            )
-            .w(px(257.));
-        let tta = controls.toggle(
-            "tta",
-            "Test-time augmentation",
-            p.options.tta,
-            |s, value| s.prefs.options.tta = value,
-        );
-        let directory = controls
-            .button("open-cache", "Open folder", 136.)
-            .icon(Icon::FolderOpen, "folder")
-            .press(|s, _, cx| match std::fs::create_dir_all(&s.paths.models) {
-                Ok(()) => cx.open_with_system(&s.paths.models),
-                Err(e) => s.error(e.to_string(), cx),
-            });
-        let tile_info =
-            "Smaller tiles use less memory. Each engine limits the tile size to fit the model.";
-        let tta_info =
-            "Average eight orientations to reduce artifacts. This takes about eight times longer.";
-        content
-            .child(
-                column()
-                    .gap(px(7.))
-                    .child(row().child("Engine").child(spacer()).child(engine))
-                    .when(p.options.engine == Engine::Gpu, |v| {
-                        v.child(self.adapter_field(t, cx))
-                    })
-                    .when(p.options.engine != Engine::Gpu, |v| {
-                        v.child(help(t, detail))
-                    }),
-            )
-            .child(t.divider())
-            .child(
-                column()
-                    .gap(px(7.))
-                    .child(row().child("Tile size").child(spacer()).child(tiles))
-                    .child(help(t, tile_info)),
-            )
-            .child(t.divider())
-            .child(column().gap(px(5.)).child(tta).child(help(t, tta_info)))
-            .child(t.divider())
-            .child(row().child("Model folder").child(spacer()).child(directory))
-    }
-
-    fn output_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
-        let p = &self.prefs;
-        let controls = Widgets::new(t, cx).enabled(!self.busy());
-        let folder = controls.toggle(
-            "remember-output",
-            "Remember output folder",
-            p.remember_output,
-            |s, value| s.prefs.remember_output = value,
-        );
-        let recursive = controls.toggle(
-            "recursive",
-            "Include subfolders in batches",
-            p.recursive,
-            |s, value| s.prefs.recursive = value,
-        );
-        let metadata = controls.toggle(
-            "metadata",
-            "Copy image metadata",
-            p.options.copy_metadata,
-            |s, value| s.prefs.options.copy_metadata = value,
-        );
-        let overwrite = controls.toggle(
-            "overwrite",
-            "Replace previous exports",
-            p.options.overwrite,
-            |s, value| s.prefs.options.overwrite = value,
-        );
-        let metadata_info = "Keep supported EXIF and ICC data. EXIF may include the location where a photo was taken.";
-        let overwrite_info = "Replace files with matching output names. Leave this off to save a numbered copy each time.";
-        content
-            .child(folder)
-            .child(t.divider())
-            .child(recursive)
-            .child(t.divider())
-            .child(
-                column()
-                    .gap(px(5.))
-                    .child(metadata)
-                    .child(help(t, metadata_info)),
-            )
-            .child(t.divider())
-            .child(
-                column()
-                    .gap(px(5.))
-                    .child(overwrite)
-                    .child(help(t, overwrite_info)),
-            )
-    }
-
-    fn keys_settings(&self, content: Div, t: Theme, _cx: &Context<Self>) -> Div {
-        let keys = [
-            ("Open images", format!("{MOD}O")),
-            ("Open folder", format!("{MOD}Shift+O")),
-            ("Recent images", format!("{MOD}R")),
-            ("Paste image", format!("{MOD}V")),
-            ("Copy upscaled image", format!("{MOD}C")),
-            ("Select output folder", format!("{MOD}S")),
-            ("Start or stop", "Enter / Esc".into()),
-            ("Previous or next image", "←  /  →".into()),
-            ("Remove selected image", "Delete".into()),
-            ("Toggle original", "Space".into()),
-            ("Split, lens or side by side", "S  /  L  /  D".into()),
-            ("Zoom in or out", "+  /  −".into()),
-            ("Fit or actual size", "0  /  1".into()),
-            ("Show or hide sidebar", format!("{MOD}B")),
-            ("Open settings", format!("{MOD},")),
-            ("Show shortcuts", "F1".into()),
-            ("Toggle full screen", "F11".into()),
-            ("Quit", format!("{MOD}Q")),
-        ];
-        content.gap(px(4.)).children(keys.map(|(text, key)| {
-            row()
-                .h(px(25.))
-                .flex_none()
-                .child(text)
-                .child(spacer())
-                .child(t.key(key))
-        }))
-    }
-
-    fn activity_settings(&self, content: Div, t: Theme, cx: &Context<Self>) -> Div {
-        if self.activity.is_empty() {
-            content
-                .items_center()
-                .pt(px(134.))
-                .child(t.glyph(Icon::ListChecks, 23.).text_color(t.secondary()))
-                .child(t.small("No activity this session"))
-        } else {
-            content
-                .gap(px(8.))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(
-                            Widgets::new(t, cx)
-                                .button("copy-log", "Copy log", 121.)
-                                .icon(Icon::Copy, "doc.on.doc")
-                                .press(|s, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        s.activity.join("\n"),
-                                    ));
-                                    s.sheet = None;
-                                    s.toast("Activity copied", cx);
-                                }),
-                        )
-                        .child(
-                            Widgets::new(t, cx)
-                                .button("clear-log", "Clear", 82.)
-                                .press(|s, _, _| s.activity.clear()),
-                        ),
-                )
-                .children(self.activity.iter().rev().map(|line| {
-                    column()
-                        .gap(px(7.))
-                        .child(t.divider())
-                        .child(help(t, line.clone()))
-                }))
-        }
-    }
-
-    fn preferences(&self, tab: Tab, t: Theme, cx: &Context<Self>) -> Div {
-        let tabs = [
-            (Tab::General, "General", Icon::Settings),
-            (Tab::Processing, "Processing", Icon::Cpu),
-            (Tab::Output, "Output", Icon::Folder),
-            (Tab::Keys, "Shortcuts", Icon::Keyboard),
-            (Tab::Activity, "Activity", Icon::ListChecks),
-        ];
-        let nav = column()
-            .w(px(169.))
-            .h_full()
-            .flex_none()
-            .bg(t.ink(0.04))
-            .p(px(12.))
-            .gap(px(4.))
-            .child(
-                row()
-                    .pl(px(10.))
-                    .h(px(40.))
-                    .mb(px(3.))
-                    .child(label("Settings", 16.).font_weight(FontWeight::SEMIBOLD)),
-            )
-            .children(tabs.map(|(choice, text, icon)| {
-                t.menu_row(text, tab == choice)
-                    .child(t.glyph(icon, 15.).text_color(if tab == choice {
-                        t.accent
-                    } else {
-                        t.secondary()
-                    }))
-                    .child(text)
-                    .on_click(click(cx, move |s, _, cx| {
-                        if choice == Tab::Processing {
-                            s.detect_adapters(cx);
-                        }
-                        s.sheet = Some(Sheet::Settings(choice))
-                    }))
-            }))
-            .child(spacer())
-            .child(
-                t.small(format!("Upscayl  {}", env!("CARGO_PKG_VERSION")))
-                    .pl(px(9.))
-                    .text_size(px(11.)),
-            );
-        let content = column().gap(px(13.)).w_full();
-        let page = match tab {
-            Tab::General => self.general_settings(content, t, cx),
-            Tab::Processing => self.processing_settings(content, t, cx),
-            Tab::Output => self.output_settings(content, t, cx),
-            Tab::Keys => self.keys_settings(content, t, cx),
-            Tab::Activity => self.activity_settings(content, t, cx),
-        };
-        let blocked = self.busy() && matches!(tab, Tab::Processing | Tab::Output);
-        let right = column()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pt(px(15.))
-            .pl(px(22.))
-            .pr(px(16.))
-            .pb(px(15.))
-            .gap(px(16.))
-            .child(
-                row()
-                    .h(px(33.))
-                    .flex_none()
-                    .child(label(tabs[tab as usize].1, 15.).font_weight(FontWeight::SEMIBOLD))
-                    .child(spacer())
-                    .child(Widgets::new(t, cx).tool(
-                        "close-settings",
-                        Icon::X,
-                        "xmark",
-                        "Close  Esc",
-                        |s, _, _| s.sheet = None,
-                    )),
-            )
-            .child(
-                div()
-                    .id(("tab-body", tab as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pr(px(6.))
-                    .child(page)
-                    .when(blocked, |v| {
-                        v.opacity(0.55).child(div().absolute().inset_0().occlude())
-                    }),
-            )
-            .when(blocked, |v| {
-                v.child(t.small("Available when processing finishes"))
-            });
-        t.plate()
-            .w(px(672.))
-            .h(px(442.))
-            .flex_row()
-            .child(nav)
-            .child(right)
     }
 }
 

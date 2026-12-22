@@ -70,12 +70,6 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
         } else {
             launch
         };
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let size_on_screen = cx
             .primary_display()
             .or_else(|| cx.displays().into_iter().next())
@@ -124,11 +118,20 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
             mark("studio_ready_ms");
             studio
         });
-        if let Err(error) = opened {
-            eprintln!("Could not open Upscayl. {error:#}");
-            cx.quit();
-            return;
-        }
+        let main = match opened {
+            Ok(main) => main.window_id(),
+            Err(error) => {
+                eprintln!("Could not open Upscayl. {error:#}");
+                cx.quit();
+                return;
+            }
+        };
+        cx.on_window_closed(move |cx, id| {
+            if id == main {
+                cx.quit();
+            }
+        })
+        .detach();
         mark("window_opened_ms");
         cx.activate(true);
         studio::menus::install(cx);

@@ -131,7 +131,6 @@ impl<'a> Widgets<'a> {
         self,
         id: &'static str,
         glyph: Icon,
-        symbol: &'static str,
         label: impl Into<String>,
         f: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + Copy + 'static,
     ) -> Div {
@@ -142,12 +141,9 @@ impl<'a> Widgets<'a> {
             .when(self.enabled, |v| v.on_click(click(self.cx, f)))
             .when(!self.enabled, |v| v.opacity(0.5).cursor_default());
         #[cfg(target_os = "macos")]
-        let content = self.appkit().tool(id, label, symbol, fallback, f);
+        let content = self.appkit().tool(id, label, glyph, fallback, f);
         #[cfg(not(target_os = "macos"))]
-        let content = {
-            let _ = symbol;
-            fallback
-        };
+        let content = fallback;
         div().size(px(28.)).flex_none().child(content)
     }
 }
@@ -158,7 +154,7 @@ pub(super) struct Button<'a> {
     text: String,
     width: f32,
     height: f32,
-    icon: Option<(Icon, &'static str)>,
+    icon: Option<Icon>,
     primary: bool,
 }
 
@@ -174,9 +170,9 @@ impl Button<'_> {
         }
     }
 
-    pub fn icon(self, icon: Icon, name: &'static str) -> Self {
+    pub fn icon(self, icon: Icon) -> Self {
         Self {
-            icon: Some((icon, name)),
+            icon: Some(icon),
             ..self
         }
     }
@@ -200,7 +196,7 @@ impl Button<'_> {
         let fallback = t
             .button(id, primary)
             .h(px(height))
-            .when_some(icon, |v, (glyph, _)| {
+            .when_some(icon, |v, glyph| {
                 v.child(
                     t.glyph(glyph, if height >= 36. { 17. } else { 15. })
                         .when(primary, |v| v.text_color(t.inverse)),
@@ -220,7 +216,7 @@ impl Button<'_> {
             container.child(widgets.appkit().button(
                 id,
                 text,
-                icon.map(|(_, symbol)| symbol),
+                icon,
                 primary,
                 fallback,
                 move |s, w, cx| action(s, w, cx),

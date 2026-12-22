@@ -1,10 +1,11 @@
 use crate::studio::native::native_window;
 use anyhow::{Context, Result, bail, ensure};
 use block2::RcBlock;
-use objc2::{AnyThread, available, rc::Retained};
+use gpui::{AsyncWindowContext, Keystroke};
+use objc2::{AnyThread, MainThreadMarker, available, rc::Retained};
 use objc2_app_kit::{
-    NSAccessibility, NSBezelStyle, NSButton, NSControl, NSPopUpButton, NSSegmentedControl,
-    NSSlider, NSSwitch, NSView,
+    NSAccessibility, NSApplication, NSBezelStyle, NSButton, NSControl, NSPopUpButton,
+    NSSegmentedControl, NSSlider, NSSwitch, NSView, NSWindowButton, NSWindowOcclusionState,
 };
 use objc2_core_foundation::{CFMutableData, CFString};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess};
@@ -19,7 +20,7 @@ use std::{
     path::Path,
     process::Command,
     sync::mpsc::{self, Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) fn capture(
@@ -44,11 +45,126 @@ pub(super) fn capture(
     }
 }
 
-fn window_id(window: &gpui::Window) -> Result<u32> {
+pub(super) fn window_id(window: &gpui::Window) -> Result<u32> {
     let native = native_window(window)?;
     let id = u32::try_from(native.windowNumber())?;
     ensure!(native.isVisible() && id > 0, "Window is not visible");
     Ok(id)
+}
+
+pub(super) async fn settings_window(
+    main: &mut AsyncWindowContext,
+    main_id: u32,
+) -> Result<(AsyncWindowContext, u32)> {
+    let start = Instant::now();
+    loop {
+        let windows = main.update(|_, app| app.windows())?;
+        ensure!(windows.len() <= 2, "Duplicate Settings windows");
+        if let Some(handle) = windows.into_iter().find(|w| *w != main.window_handle()) {
+            let mut child = handle.update(main, |_, window, app| window.to_async(app))?;
+            let native = child.update(|window, _| native_window(window))??;
+            if native.isVisible()
+                && native.windowNumber() > 0
+                && native
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible)
+            {
+                let id = u32::try_from(native.windowNumber())?;
+                ensure!(
+                    id != main_id
+                        && native.sheetParent().is_none()
+                        && native.title() == NSString::from_str("Settings"),
+                    "Expected an independent Settings window"
+                );
+                return Ok((child, id));
+            }
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "Settings did not open in a separate window"
+        );
+        main.background_executor()
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+}
+
+pub(super) fn shortcut(cx: &mut AsyncWindowContext, key: &'static str) -> Result<()> {
+    let stroke = Keystroke::parse(key)?;
+    ensure!(
+        cx.update(|window, app| window.dispatch_keystroke(stroke, app))?,
+        "Window did not handle {key}"
+    );
+    Ok(())
+}
+
+pub(super) fn close_settings(cx: &mut AsyncWindowContext) -> Result<()> {
+    let window = cx.update(|window, _| native_window(window))??;
+    let button = window
+        .standardWindowButton(NSWindowButton::CloseButton)
+        .context("Settings is missing the native close button")?;
+    ensure!(
+        button.isEnabled() && !button.isHiddenOrHasHiddenAncestor(),
+        "Settings close button is unavailable"
+    );
+    window.performClose(None);
+    Ok(())
+}
+
+pub(super) async fn wait_for_close(
+    main: &mut AsyncWindowContext,
+    main_id: u32,
+    id: u32,
+) -> Result<()> {
+    let start = Instant::now();
+    let app =
+        NSApplication::sharedApplication(MainThreadMarker::new().context("Expected main thread")?);
+    loop {
+        let closed = main.update(|window, app| app.windows() == [window.window_handle()])?;
+        if closed
+            && app
+                .windowWithWindowNumber(id as isize)
+                .is_none_or(|window| !window.isVisible())
+        {
+            ensure!(
+                main.update(|window, _| window_id(window))?? == main_id,
+                "Closing Settings replaced the editor"
+            );
+            return Ok(());
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "Settings window {id} remained open"
+        );
+        main.background_executor()
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+}
+
+pub(super) fn verify_settings(
+    cx: &mut AsyncWindowContext,
+    size: i32,
+    selection: isize,
+) -> Result<()> {
+    let window = cx.update(|window, _| native_window(window))??;
+    let root = window
+        .contentView()
+        .context("Missing Settings content view")?;
+    let slider = find_control(root.clone(), &NSString::from_str("lens-size"))
+        .context("Missing lens slider after reopening Settings")?;
+    let appearance = find_control(root, &NSString::from_str("appearance"))
+        .context("Missing appearance selector after reopening Settings")?;
+    ensure!(
+        slider
+            .downcast_ref::<NSSlider>()
+            .is_some_and(|s| s.integerValue() == size as isize)
+            && appearance
+                .downcast_ref::<NSSegmentedControl>()
+                .is_some_and(|s| s.selectedSegment() == selection),
+        "Reopened Settings did not reflect the changed preferences"
+    );
+    Ok(())
 }
 
 fn find_control(root: Retained<NSView>, id: &NSString) -> Option<Retained<NSView>> {

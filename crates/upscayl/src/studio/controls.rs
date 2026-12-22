@@ -67,7 +67,6 @@ impl Studio {
             .child(Widgets::new(t, cx).on(t.paper).tool(
                 "hide-side",
                 Icon::PanelLeft,
-                "sidebar.left",
                 format!("Hide sidebar  {MOD}B"),
                 |s, _, _| s.prefs.show_sidebar = false,
             ));
@@ -82,11 +81,11 @@ impl Studio {
             );
         let short = layout.height < 675.;
         let gap = if short {
-            8.
+            14.
         } else if layout.height < 730. {
-            13.
+            21.
         } else {
-            19.
+            26.
         };
         let mut body = column()
             .gap(px(gap))
@@ -96,12 +95,10 @@ impl Studio {
                 column()
                     .gap(px(if short { 6. } else { 13. }))
                     .child(mode)
-                    .child(self.source(t, cx)),
+                    .when_some(self.current(), |v, item| v.child(self.source(item, t, cx))),
             )
-            .child(t.divider())
-            .child(self.model_field(short, t, cx))
+            .child(self.model_field(t, cx))
             .child(self.scale_field(t, cx).when(short, |v| v.gap(px(4.))))
-            .child(t.divider())
             .child(self.output_fields(t, cx).when(short, |v| v.gap(px(5.))));
         if self.busy() {
             body = body
@@ -119,16 +116,16 @@ impl Studio {
             .text_color(t.secondary())
             .hover(move |s| s.bg(t.ink(0.08)).text_color(t.ink))
             .child(t.glyph(Icon::Settings, 15.))
-            .child(label("Settings", 12.))
-            .on_click(click(cx, |s, _, _| {
-                s.sheet = Some(Sheet::Settings(Tab::General))
+            .child(label("Settings", 13.))
+            .on_click(click(cx, |s, window, cx| {
+                s.show_settings(Tab::General, window, cx)
             }));
         #[cfg(target_os = "macos")]
         let settings = Widgets::new(t, cx)
             .on(t.paper)
             .button("preferences", "Settings", 107.)
-            .icon(Icon::Settings, "gearshape")
-            .press(|s, _, _| s.sheet = Some(Sheet::Settings(Tab::General)));
+            .icon(Icon::Settings)
+            .press(|s, window, cx| s.show_settings(Tab::General, window, cx));
         let footer = row()
             .px(px(12.))
             .h(px(44.))
@@ -136,19 +133,17 @@ impl Studio {
             .gap(px(4.))
             .child(settings)
             .child(spacer())
+            .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
+                "paste",
+                Icon::ClipboardPaste,
+                format!("Paste image  {MOD}V"),
+                |s, _, cx| s.paste(cx),
+            ))
             .child(Widgets::new(t, cx).on(t.paper).tool(
                 "recents",
                 Icon::ClockFading,
-                "clock.arrow.circlepath",
                 format!("Recent images  {MOD}R"),
                 |s, _, _| s.sheet = Some(Sheet::Recent),
-            ))
-            .child(Widgets::new(t, cx).on(t.paper).tool(
-                "keys",
-                Icon::Keyboard,
-                "keyboard",
-                "Keyboard shortcuts  F1",
-                |s, _, _| s.sheet = Some(Sheet::Settings(Tab::Keys)),
             ));
         column()
             .w(px(layout.sidebar))
@@ -168,163 +163,97 @@ impl Studio {
             .child(footer)
     }
 
-    fn source(&self, t: Theme, cx: &Context<Self>) -> Div {
-        if let Some(item) = self.current() {
-            let len = self.entries.len();
-            let batch = self.batch;
-            let detail = if batch {
-                format!("{len} image{} in queue", if len == 1 { "" } else { "s" })
-            } else {
-                item.size
-                    .map(|size| format!("{}  ·  {}", dimensions(size), bytes(item.bytes)))
-                    .unwrap_or_else(|| "Reading image".into())
-            };
-            row()
-                .gap(px(4.))
-                .h(px(42.))
-                .child(
-                    row()
-                        .id("change-source")
-                        .cursor_pointer()
-                        .gap(px(10.))
-                        .rounded(px(8.))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .hover(move |s| s.bg(t.ink(0.055)))
-                        .child(
-                            div()
-                                .size(px(40.))
-                                .rounded(px(7.))
-                                .overflow_hidden()
-                                .bg(t.ink(0.07))
-                                .flex_none()
-                                .when_some(item.thumbnail.clone(), |v, p| {
-                                    v.child(
-                                        img(p)
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover)
-                                            .rounded(px(7.)),
-                                    )
-                                }),
-                        )
-                        .child(
-                            column()
-                                .min_w_0()
-                                .flex_1()
-                                .child(label(name(&item.path), 13.).font_weight(FontWeight::MEDIUM))
-                                .child(t.small(detail).text_size(px(11.))),
-                        )
-                        .on_click(click(cx, |s, _, cx| s.pick(Pick::Images, cx))),
-                )
-                .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
-                    "remove",
-                    Icon::X,
-                    "xmark",
-                    "Remove selected image",
-                    |s, _, cx| s.remove(cx),
-                ))
+    fn source(&self, item: &Entry, t: Theme, cx: &Context<Self>) -> Div {
+        let len = self.entries.len();
+        let text = if self.batch {
+            format!("{len} image{} in queue", if len == 1 { "" } else { "s" })
         } else {
-            let batch = self.batch;
-            let pick = move |s: &mut Studio, _: &mut Window, cx: &mut Context<Studio>| {
-                s.pick(if batch { Pick::Folder } else { Pick::Images }, cx)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let source = t
-                .field("open-source")
-                .flex_1()
-                .min_w_0()
-                .h(px(36.))
-                .child(t.glyph(
-                    if batch {
-                        Icon::FolderOpen
-                    } else {
-                        Icon::ImagePlus
-                    },
-                    16.,
-                ))
-                .child(label(
-                    if batch {
-                        "Select folder"
-                    } else {
-                        "Select image"
-                    },
-                    13.,
-                ))
-                .child(spacer())
-                .child(
-                    t.small(if batch {
-                        format!("{MOD}⇧O")
-                    } else {
-                        format!("{MOD}O")
-                    })
-                    .text_size(px(11.)),
+            name(&item.path)
+        };
+        let detail: gpui::SharedString = item
+            .size
+            .map(|size| {
+                format!(
+                    "{}   ·   {}   ·   {}",
+                    name(&item.path),
+                    dimensions(size),
+                    bytes(item.bytes)
                 )
-                .on_click(click(cx, pick));
-            #[cfg(target_os = "macos")]
-            let source = {
-                let (label, icon, symbol) = if batch {
-                    ("Select folder…", Icon::FolderOpen, "folder")
-                } else {
-                    ("Select image…", Icon::ImagePlus, "photo.badge.plus")
-                };
-                div().flex_1().min_w_0().child(
-                    Widgets::new(t, cx)
-                        .on(t.paper)
-                        .enabled(!self.busy())
-                        .button("open-source", label, 0.)
-                        .height(34.)
-                        .icon(icon, symbol)
-                        .press(pick),
-                )
-            };
-            row().gap(px(6.)).child(source).child(
-                Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
-                    "paste",
-                    Icon::ClipboardPaste,
-                    "clipboard",
-                    format!("Paste  {MOD}V"),
-                    |s, _, cx| s.paste(cx),
-                ),
-            )
-        }
-    }
-
-    fn model_field(&self, short: bool, t: Theme, cx: &Context<Self>) -> Div {
-        let model = &self.prefs.options.model;
-        let small = self.prefs.options.scale.small();
-        let file = model.artifact(small);
-        let installed = self.installed(model, small);
-        column()
-            .gap(px(7.))
+            })
+            .unwrap_or_else(|| name(&item.path))
+            .into();
+        row()
+            .gap(px(4.))
+            .h(px(42.))
             .child(
                 row()
-                    .h(px(20.))
-                    .child(title("AI model"))
-                    .child(spacer())
-                    .when_some(file, |r, f| {
-                        r.child(t.small(f.size_label()).text_size(px(11.)))
-                    }),
-            )
-            .child(
-                t.field("model")
+                    .id("change-source")
+                    .aria_label("Choose another image")
+                    .when(self.sheet.is_none() && self.picker.is_none(), |field| {
+                        field.tooltip(move |_, cx| cx.new(|_| Tip(t, detail.clone())).into())
+                    })
+                    .cursor_pointer()
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .hover(move |s| s.bg(t.ink(0.055)))
                     .child(
-                        row()
-                            .text_color(t.accent)
-                            .child(t.glyph(model_icon(model), 16.).text_color(t.accent)),
+                        div()
+                            .size(px(40.))
+                            .rounded(px(7.))
+                            .overflow_hidden()
+                            .bg(t.ink(0.07))
+                            .flex_none()
+                            .when_some(item.thumbnail.clone(), |v, p| {
+                                v.child(
+                                    img(p)
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover)
+                                        .rounded(px(7.)),
+                                )
+                            }),
                     )
-                    .child(
-                        label(model.title().into_owned(), 13.)
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_1(),
-                    )
-                    .when(!installed, |v| v.child(t.glyph(Icon::CloudDownload, 14.)))
-                    .child(t.glyph(Icon::ChevronsUpDown, 14.))
-                    .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Models))),
+                    .child(label(text, 13.).font_weight(FontWeight::MEDIUM).flex_1())
+                    .on_click(click(cx, |s, _, cx| s.pick(Pick::Images, cx))),
             )
-            .when(!short, |v| {
-                v.child(t.small(model.description()).text_size(px(11.)).pl(px(2.)))
-            })
+            .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
+                "remove",
+                Icon::X,
+                "Remove selected image",
+                |s, _, cx| s.remove(cx),
+            ))
+    }
+
+    fn model_field(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let model = &self.prefs.options.model;
+        let small = self.prefs.options.scale.small();
+        let installed = self.installed(model, small);
+        let detail: gpui::SharedString = model
+            .artifact(small)
+            .map(|f| format!("{}   ·   {}", model.description(), f.size_label()))
+            .unwrap_or_else(|| model.description().to_string())
+            .into();
+        column().gap(px(9.)).child(title("AI model")).child(
+            t.field("model")
+                .when(self.sheet.is_none() && self.picker.is_none(), |field| {
+                    field.tooltip(move |_, cx| cx.new(|_| Tip(t, detail.clone())).into())
+                })
+                .child(
+                    row()
+                        .text_color(t.accent)
+                        .child(t.glyph(model_icon(model), 16.).text_color(t.accent)),
+                )
+                .child(
+                    label(model.title().into_owned(), 13.)
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_1(),
+                )
+                .when(!installed, |v| v.child(t.glyph(Icon::CloudDownload, 14.)))
+                .child(t.glyph(Icon::ChevronsUpDown, 14.))
+                .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Models))),
+        )
     }
 
     fn scale_field(&self, t: Theme, cx: &Context<Self>) -> Div {
@@ -352,7 +281,7 @@ impl Studio {
             .gap(px(9.))
             .child(
                 row()
-                    .child(title("Image scale"))
+                    .child(title("Scale"))
                     .child(spacer())
                     .child(t.small(value)),
             )
@@ -422,7 +351,7 @@ impl Studio {
                         row()
                             .justify_center()
                             .w(px(48.))
-                            .child(label(format!("{}%", options.quality), 12.)),
+                            .child(label(format!("{}%", options.quality), 13.)),
                     )
                     .child(
                         t.icon_btn("quality-more", Icon::Plus, "Higher quality")
@@ -432,7 +361,7 @@ impl Studio {
                                 *q = (*q + 5).min(100);
                             })),
                     );
-                let quality = row().h(px(28.)).gap(px(10.)).child(t.small("Quality"));
+                let quality = row().h(px(28.)).gap(px(10.)).child(label("Quality", 13.));
                 #[cfg(target_os = "macos")]
                 let quality = quality
                     .child(
@@ -449,7 +378,7 @@ impl Studio {
                                 |s, value| s.prefs.options.quality = value as u8,
                             ),
                     )
-                    .child(label(format!("{}%", options.quality), 12.).w(px(37.)));
+                    .child(label(format!("{}%", options.quality), 13.).w(px(37.)));
                 #[cfg(not(target_os = "macos"))]
                 let quality = quality.child(spacer()).child(fallback);
                 c.child(quality)
@@ -477,7 +406,7 @@ impl Studio {
                         .on(t.paper)
                         .button("stop", "Stop", 0.)
                         .height(36.)
-                        .icon(Icon::CircleStop, "stop.circle")
+                        .icon(Icon::CircleStop)
                         .press(|s, _, cx| s.cancel(cx)),
                 );
         }
@@ -486,11 +415,18 @@ impl Studio {
         let has_model = self.installed(&options.model, options.scale.small());
         let install = !has_model && options.model.website().is_some();
         let choose = !has_model && !install;
-        let inactive = self.loading || amount == 0 && has_model;
+        if amount == 0 && has_model {
+            return div();
+        }
+        let inactive = self.loading;
         let action = if choose {
             "Choose model".to_owned()
         } else if install && amount == 0 {
-            "Download model".to_owned()
+            options
+                .model
+                .artifact(options.scale.small())
+                .map(|f| format!("Download model ({})", f.size_label()))
+                .unwrap_or_else(|| "Download model".to_owned())
         } else if install {
             "Download & Upscayl".to_owned()
         } else if self.batch && amount > 1 {
@@ -498,43 +434,43 @@ impl Studio {
         } else {
             "Upscayl".to_owned()
         };
-        let dimensions_row = if let Some(source) = self.current().and_then(|e| e.size) {
+        let dimensions_row = self.current().and_then(|e| e.size).and_then(|source| {
             let out = options.dimensions(source);
-            row()
-                .justify_center()
-                .gap(px(7.))
-                .text_color(t.secondary())
-                .child(label(dimensions(source), 12.))
-                .child(t.glyph(Icon::ArrowRight, 13.))
-                .child(match out {
-                    Ok(out) => label(dimensions(out), 13.)
-                        .text_color(t.ink)
-                        .font_weight(FontWeight::MEDIUM),
-                    Err(_) => label("Too large", 12.).text_color(t.bad),
-                })
-        } else {
-            row()
-                .justify_center()
-                .gap(px(5.))
-                .text_color(t.secondary())
-                .child(t.glyph(Icon::Shield, 12.))
-                .child(label("Processed on this device", 11.))
-        };
-        let (glyph, symbol) = if choose {
-            (Icon::FolderOpen, "folder")
+            if let (Some(export), Ok(dimensions)) = (self.export(), &out)
+                && *dimensions == export.dimensions
+            {
+                return None;
+            }
+            Some(
+                row()
+                    .justify_center()
+                    .gap(px(7.))
+                    .text_color(t.secondary())
+                    .child(label(dimensions(source), 13.))
+                    .child(t.glyph(Icon::ArrowRight, 15.))
+                    .child(match out {
+                        Ok(out) => label(dimensions(out), 13.)
+                            .text_color(t.ink)
+                            .font_weight(FontWeight::SEMIBOLD),
+                        Err(_) => label("Too large", 13.).text_color(t.bad),
+                    }),
+            )
+        });
+        let glyph = if choose {
+            Icon::FolderOpen
         } else if install {
-            (Icon::Download, "arrow.down.circle")
+            Icon::Download
         } else {
-            (Icon::ImageUpscale, "arrow.up.left.and.arrow.down.right")
+            Icon::ImageUpscale
         };
-        frame.child(dimensions_row).child(
+        frame.children(dimensions_row).child(
             Widgets::new(t, cx)
                 .on(t.paper)
                 .enabled(!inactive)
                 .button("upscale", action, 0.)
                 .height(38.)
                 .primary()
-                .icon(glyph, symbol)
+                .icon(glyph)
                 .press(move |s, _, cx| {
                     if choose {
                         s.sheet = Some(Sheet::Models);
@@ -577,26 +513,21 @@ impl Studio {
             .pr(px(12.))
             .gap(px(4.))
             .when(!panel, |r| {
-                r.child(tools.tool(
-                    "show-side",
-                    Icon::PanelLeft,
-                    "sidebar.left",
-                    "Show sidebar",
-                    |s, _, _| s.prefs.show_sidebar = true,
-                ))
+                r.child(
+                    tools.tool("show-side", Icon::PanelLeft, "Show sidebar", |s, _, _| {
+                        s.prefs.show_sidebar = true
+                    }),
+                )
             })
             .when(self.entries.len() > 1, |r| {
-                r.child(tools.tool(
-                    "prev",
-                    Icon::ChevronLeft,
-                    "chevron.left",
-                    "Previous image",
-                    |s, _, cx| s.navigate(-1, cx),
-                ))
+                r.child(
+                    tools.tool("prev", Icon::ChevronLeft, "Previous image", |s, _, cx| {
+                        s.navigate(-1, cx)
+                    }),
+                )
                 .child(tools.tool(
                     "next",
                     Icon::ChevronRight,
-                    "chevron.right",
                     "Next image",
                     |s, _, cx| s.navigate(1, cx),
                 ))
@@ -607,15 +538,11 @@ impl Studio {
                     .min_w(px(28.))
                     .flex_1()
                     .gap(px(10.))
-                    .child(
-                        label(
-                            self.current()
-                                .map(|e| name(&e.path))
-                                .unwrap_or_else(|| "Preview".into()),
-                            14.,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .when(!panel || self.batch, |v| {
+                        v.when_some(self.current(), |r, entry| {
+                            r.child(label(name(&entry.path), 14.).font_weight(FontWeight::SEMIBOLD))
+                        })
+                    })
                     .when(self.entries.len() > 1 && !compact, |r| {
                         r.child(t.small(format!("{} of {}", self.selected + 1, self.entries.len())))
                     }),
@@ -667,7 +594,7 @@ impl Studio {
                             }),
                     )
             };
-            top = top.child(group).child(t.separator());
+            top = top.child(group.mr(px(10.)));
         }
         if has_image {
             let zoom = self
@@ -692,48 +619,36 @@ impl Studio {
             top = top.child(
                 row()
                     .gap(px(1.))
-                    .child(tools.tool(
-                        "zoom-out",
-                        Icon::Minus,
-                        "minus",
-                        "Zoom out  −",
-                        |s, _, _| s.viewer.zoom_by(0.8),
-                    ))
-                    .child(zoom_control)
                     .child(
-                        tools.tool("zoom-in", Icon::Plus, "plus", "Zoom in  +", |s, _, _| {
-                            s.viewer.zoom_by(1.25)
+                        tools.tool("zoom-out", Icon::Minus, "Zoom out  −", |s, _, _| {
+                            s.viewer.zoom_by(0.8)
                         }),
-                    ),
+                    )
+                    .child(zoom_control)
+                    .child(tools.tool("zoom-in", Icon::Plus, "Zoom in  +", |s, _, _| {
+                        s.viewer.zoom_by(1.25)
+                    })),
             );
             if ready {
                 top = top
-                    .child(t.separator())
-                    .child(tools.tool(
-                        "copy",
-                        Icon::Copy,
-                        "doc.on.doc",
-                        "Copy output image",
-                        |s, _, cx| s.copy_result(cx),
-                    ))
+                    .child(div().w(px(8.)).flex_none())
+                    .child(
+                        tools.tool("copy", Icon::Copy, "Copy output image", |s, _, cx| {
+                            s.copy_result(cx)
+                        }),
+                    )
                     .child(tools.tool(
                         "reveal",
                         Icon::FolderOpen,
-                        "folder",
                         "Show output in folder",
                         |s, _, cx| s.reveal(cx),
                     ));
             }
         }
-        if width > 620. || !ready {
+        if !mac && (width > 620. || !ready) {
             top = top.child(tools.tool(
                 "fullscreen",
                 if full { Icon::Minimize } else { Icon::Expand },
-                if full {
-                    "arrow.down.right.and.arrow.up.left"
-                } else {
-                    "arrow.up.left.and.arrow.down.right"
-                },
                 "Toggle full screen  F11",
                 |_, w, _| w.toggle_fullscreen(),
             ));
@@ -782,57 +697,44 @@ impl Studio {
             .flex_none()
             .px(px(15.))
             .gap(px(8.))
-            .border_t_1()
-            .border_color(t.ink(0.065))
             .text_color(t.secondary())
-            .text_size(px(12.));
+            .text_size(px(13.));
         let Some(item) = self.current() else {
-            return bar
-                .child(t.glyph(Icon::Image, 14.))
-                .child(if self.batch {
-                    "No images in queue"
-                } else {
-                    "No image selected"
-                })
-                .child(spacer())
-                .child(t.small("Upscayl").text_size(px(11.)));
+            return bar;
         };
-        let mut bar = bar.child(t.glyph(Icon::Scan, 14.));
-        if let Some(size) = item.size {
-            bar = bar.child(label(dimensions(size), 12.));
-        }
         let compact = layout.viewport.w < 730.;
+        let mut bar = bar;
         if let Some(export) = &item.exported {
-            bar = bar
-                .child(t.glyph(Icon::ArrowRight, 12.))
-                .child(label(dimensions(export.dimensions), 12.).text_color(t.ink))
-                .child(t.separator())
-                .child(label(
-                    export
-                        .path
-                        .extension()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_uppercase(),
-                    11.,
-                ))
-                .child(label(bytes(export.bytes), 12.));
-            if !compact {
+            if !compact && let Some(size) = item.size {
                 bar = bar
-                    .child(t.separator())
-                    .child(t.glyph(Icon::CircleCheck, 14.).text_color(t.good))
-                    .child(label(
+                    .child(label(dimensions(size), 13.))
+                    .child(t.glyph(Icon::ArrowRight, 15.));
+            }
+            let format = export
+                .path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_uppercase();
+            bar = bar
+                .child(label(dimensions(export.dimensions), 13.).text_color(t.ink))
+                .child(label(
+                    format!("·   {format}   {}", bytes(export.bytes)),
+                    13.,
+                ))
+                .when(!compact, |v| {
+                    v.child(label(
                         format!(
-                            "{} · {:.1} s",
+                            "·   {}   {:.1} s",
                             export.engine.label(),
                             export.elapsed.as_secs_f32()
                         ),
-                        12.,
-                    ));
-            }
-            bar = bar.child(spacer());
+                        13.,
+                    ))
+                })
+                .child(spacer());
             if self.viewer.result.is_some() {
-                let group = t.track().h(px(25.)).p(px(2.)).children(
+                let group = t.track().h(px(28.)).p(px(2.)).children(
                     [
                         (View::Original, "Original"),
                         (View::Compare, "Compare"),
@@ -842,7 +744,7 @@ impl Studio {
                         t.segment(text, self.viewer.view == view)
                             .flex_none()
                             .px(px(if compact { 6. } else { 10. }))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .child(text)
                             .on_click(click(cx, move |s, _, _| {
                                 s.viewer.view = view;
@@ -855,8 +757,8 @@ impl Studio {
                     let modes = [View::Original, View::Compare, View::Result];
                     let selected = modes.iter().position(|mode| *mode == self.viewer.view);
                     div()
-                        .h(px(26.))
-                        .w(px(if compact { 206. } else { 233. }))
+                        .h(px(30.))
+                        .w(px(if compact { 216. } else { 236. }))
                         .flex_none()
                         .child(Widgets::new(t, cx).on(t.pane).appkit().segments(
                             "display",
@@ -873,16 +775,8 @@ impl Studio {
             }
         } else {
             bar = bar
-                .child(t.separator())
-                .child(label(
-                    item.path
-                        .extension()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_uppercase(),
-                    11.,
-                ))
-                .child(label(bytes(item.bytes), 12.))
+                .when_some(item.size, |v, size| v.child(label(dimensions(size), 13.)))
+                .child(label(bytes(item.bytes), 13.))
                 .child(spacer());
             if let Some(e) = &item.failure {
                 bar = bar.child(label(e.clone(), 12.).text_color(t.bad));
@@ -890,8 +784,6 @@ impl Studio {
                 bar = bar
                     .child(label(job.text(), 12.))
                     .child(div().w(px(120.)).child(t.meter(job.fraction())));
-            } else {
-                bar = bar.child(label("Original", 12.));
             }
         }
         bar
@@ -984,21 +876,18 @@ impl Studio {
             .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
                 "add-images",
                 Icon::ImagePlus,
-                "photo.badge.plus",
                 "Add images",
                 |s, _, cx| s.pick(Pick::Images, cx),
             ))
             .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
                 "add-folder",
                 Icon::FolderPlus,
-                "folder.badge.plus",
                 "Add folder",
                 |s, _, cx| s.pick(Pick::Folder, cx),
             ))
             .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
                 "clear",
                 Icon::Trash,
-                "trash",
                 "Clear queue",
                 |s, _, cx| s.clear(cx),
             ))

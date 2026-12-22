@@ -345,15 +345,7 @@ impl Session {
                 cx.notify();
             });
             self.capture(cx, "03-Lens").await?;
-            interact(cx, "preferences", mac::Interaction::Press).await?;
-            interact(cx, "lens-size", mac::Interaction::Slide(264)).await?;
-            ensure!(
-                editor.read_with(cx, |s, _| s.prefs.lens_size == 264),
-                "NSSlider did not update lens size"
-            );
-            self.capture(cx, "04-Settings").await?;
-            interact(cx, "appearance", mac::Interaction::Select(1)).await?;
-            interact(cx, "close-settings", mac::Interaction::Press).await?;
+            self.settings(editor, cx).await?;
             interact(cx, comparison, mac::Interaction::Select(2)).await?;
             ensure!(
                 editor.read_with(cx, |s, _| s.sheet.is_none()
@@ -410,6 +402,55 @@ impl Session {
             fs::write(path, &report)?;
         }
         println!("{report}");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn settings(&self, editor: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Result<()> {
+        let main_id = cx.update(|window, _| mac::window_id(window))??;
+        mac::interact(cx, "preferences", mac::Interaction::Press)?;
+        let (mut settings, id) = mac::settings_window(cx, main_id).await?;
+        ensure!(
+            editor.read_with(cx, |s, _| s.sheet.is_none()),
+            "Settings must open separately from the editor"
+        );
+        eprintln!("Verified separate Settings NSWindow {id}, editor {main_id}");
+
+        cx.update(|window, _| window.activate_window())?;
+        next_frame(cx).await?;
+        mac::shortcut(cx, "cmd-,")?;
+        let (reused, number) = mac::settings_window(cx, main_id).await?;
+        ensure!(
+            reused.window_handle() == settings.window_handle() && number == id,
+            "Opening Settings twice replaced its window"
+        );
+        eprintln!("Verified Settings window reuse");
+        interact(&mut settings, "lens-size", mac::Interaction::Slide(264)).await?;
+        ensure!(
+            editor.read_with(cx, |s, _| s.prefs.lens_size == 264),
+            "NSSlider did not update the main window's lens size"
+        );
+        self.capture(&mut settings, "04-Settings").await?;
+        interact(&mut settings, "appearance", mac::Interaction::Select(1)).await?;
+        ensure!(
+            editor.read_with(cx, |s, _| s.prefs.appearance
+                == crate::prefs::Appearance::Light),
+            "Settings did not update the main window's appearance"
+        );
+        mac::close_settings(&mut settings)?;
+        mac::wait_for_close(cx, main_id, id).await?;
+        eprintln!("Verified Settings native close");
+
+        next_frame(cx).await?;
+        mac::shortcut(cx, "cmd-,")?;
+        let (mut reopened, new_id) = mac::settings_window(cx, main_id).await?;
+        for _ in 0..2 {
+            next_frame(&mut reopened).await?;
+        }
+        mac::verify_settings(&mut reopened, 264, 1)?;
+        mac::shortcut(&mut reopened, "cmd-w")?;
+        mac::wait_for_close(cx, main_id, new_id).await?;
+        eprintln!("Verified Settings Cmd-W");
         Ok(())
     }
 

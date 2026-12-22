@@ -1,25 +1,84 @@
-use super::{Control, sheets::ZOOM_LEVELS};
+use super::{Control, Icon, sheets::ZOOM_LEVELS};
 use anyhow::{Context, Result};
 use async_channel::Sender;
 use gpui::{App, Hsla, NativeView, Window};
 use objc2::{
-    DefinedClass, MainThreadOnly, Message, available, define_class, msg_send, rc::Retained,
-    runtime::Sel, sel,
+    AnyThread, DefinedClass, MainThreadOnly, Message, available, define_class, msg_send,
+    rc::Retained, runtime::Sel, sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
     NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSButtonType,
     NSCellImagePosition, NSColor, NSControl, NSControlBorderShape, NSControlSize, NSImage,
-    NSPopUpButton, NSSegmentDistribution, NSSegmentStyle, NSSegmentSwitchTracking,
+    NSImageScaling, NSPopUpButton, NSSegmentDistribution, NSSegmentStyle, NSSegmentSwitchTracking,
     NSSegmentedControl, NSSlider, NSSwitch, NSTintProminence, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ptr::NonNull,
 };
+
+type Templates = HashMap<(Icon, u8, Option<&'static str>), Retained<NSImage>>;
+
+fn appkit_image(bytes: &[u8]) -> Option<Retained<NSImage>> {
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
+        .filter(|image| image.isValid())
+}
+
+fn retina_image(svg: &[u8], points: u8) -> Option<Retained<NSImage>> {
+    use gpui::{DevicePixels, SvgRenderer, SvgSize, size};
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+
+    thread_local! {
+        static RENDERER: SvgRenderer = SvgRenderer::new(std::sync::Arc::new(crate::theme::Assets));
+    }
+    let edge = u32::from(points) * 2;
+    let pixels = DevicePixels(edge as i32);
+    let bitmap = RENDERER.with(|renderer| {
+        let tree = renderer.parse_svg(svg).ok()?;
+        renderer
+            .render_parsed(&tree, SvgSize::ExactSize(size(pixels, pixels)))
+            .ok()
+    })?;
+    let mask = bitmap
+        .as_bytes(0)?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| [0, p[3]])
+        .collect::<Vec<_>>();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(mask.as_flattened(), edge, edge, ExtendedColorType::La8)
+        .ok()?;
+    appkit_image(&png)
+}
+
+fn template(icon: Icon, points: u8, label: Option<&'static str>) -> Option<Retained<NSImage>> {
+    thread_local! {
+        static IMAGES: RefCell<Templates> = RefCell::new(HashMap::new());
+    }
+    IMAGES.with_borrow_mut(|images| {
+        let key = (icon, points, label);
+        if let Some(image) = images.get(&key) {
+            return Some(image.clone());
+        }
+        let svg = icon.svg().replace("currentColor", "#000000");
+        let image =
+            appkit_image(svg.as_bytes()).or_else(|| retina_image(svg.as_bytes(), points))?;
+        image.setSize(NSSize::new(points.into(), points.into()));
+        image.setTemplate(true);
+        if let Some(label) = label {
+            image.setAccessibilityDescription(Some(&NSString::from_str(label)));
+        }
+        images.insert(key, image.clone());
+        Some(image)
+    })
+}
 
 struct Events {
     sender: Sender<i32>,
@@ -187,6 +246,7 @@ impl Widget {
                 let button = NSButton::new(mtm);
                 let tool = matches!(spec, Control::Tool { .. });
                 button.setButtonType(NSButtonType::MomentaryPushIn);
+                button.setImageScaling(NSImageScaling::ScaleProportionallyDown);
                 button.setBordered(true);
                 button.setShowsBorderOnlyWhileMouseInside(tool);
                 button.setBezelStyle(if available!(macos = 26.0) {
@@ -393,7 +453,7 @@ impl Widget {
                 Self::Button(v),
                 Control::Button {
                     title,
-                    symbol,
+                    icon,
                     primary,
                     ..
                 },
@@ -401,14 +461,10 @@ impl Widget {
                 if !matches!(previous, Some(Control::Button { title: old, .. }) if old == title) {
                     v.setTitle(&NSString::from_str(title));
                 }
-                if !matches!(previous, Some(Control::Button { symbol: old, title: text, .. }) if old == symbol && text.is_empty() == title.is_empty())
+                if !matches!(previous, Some(Control::Button { icon: old, title: text, primary: large, .. }) if old == icon && large == primary && text.is_empty() == title.is_empty())
                 {
-                    let image = symbol.and_then(|s| {
-                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                            &NSString::from_str(s),
-                            None,
-                        )
-                    });
+                    let image = icon
+                        .and_then(|glyph| template(glyph, if *primary { 17 } else { 15 }, None));
                     v.setImage(image.as_deref());
                     v.setImagePosition(if image.is_none() {
                         NSCellImagePosition::NoImage
@@ -436,17 +492,14 @@ impl Widget {
                     }
                 }
             }
-            (Self::Button(v), Control::Tool { label, symbol, .. }) => {
-                if !matches!(previous, Some(Control::Tool { label: old, symbol: asset, .. }) if old == label && asset == symbol)
-                {
-                    let description = NSString::from_str(label);
-                    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                        &NSString::from_str(symbol),
-                        Some(&description),
-                    );
+            (Self::Button(v), Control::Tool { label, icon, .. }) => {
+                if !matches!(previous, Some(Control::Tool { icon: old, .. }) if old == icon) {
                     v.setTitle(&NSString::new());
-                    v.setImage(image.as_deref());
+                    v.setImage(template(*icon, 16, None).as_deref());
                     v.setImagePosition(NSCellImagePosition::ImageOnly);
+                }
+                if !matches!(previous, Some(Control::Tool { label: old, .. }) if old == label) {
+                    let description = NSString::from_str(label);
                     v.setAccessibilityLabel(Some(&description));
                     v.setToolTip(Some(&description));
                 }
@@ -457,21 +510,16 @@ impl Widget {
     }
 }
 
-fn set_symbols(segments: &NSSegmentedControl, symbols: &[(&str, &str)]) {
-    for (index, (symbol, label)) in symbols.iter().enumerate() {
-        let description = NSString::from_str(label);
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            Some(&description),
-        );
+fn set_icons(segments: &NSSegmentedControl, icons: &[(Icon, &'static str)]) -> Result<()> {
+    for (index, &(icon, label)) in icons.iter().enumerate() {
+        let image =
+            template(icon, 14, Some(label)).with_context(|| format!("Missing icon for {label}"))?;
         let index = index as isize;
-        if let Some(image) = image {
-            segments.setImage_forSegment(Some(&image), index);
-        } else {
-            segments.setLabel_forSegment(&description, index);
-        }
-        segments.setToolTip_forSegment(Some(&description), index);
+        segments.setImageScaling_forSegment(NSImageScaling::ScaleProportionallyDown, index);
+        segments.setImage_forSegment(Some(&image), index);
+        segments.setToolTip_forSegment(Some(&NSString::from_str(label)), index);
     }
+    Ok(())
 }
 
 pub(super) struct Host {
@@ -499,28 +547,45 @@ impl Host {
         let control = widget.control();
         control.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
         widget.apply(None, spec, target.ivars());
-        if matches!(spec, Control::Tool { .. })
-            && let Widget::Button(button) = &widget
+        if matches!(
+            spec,
+            Control::Tool { .. } | Control::Button { icon: Some(_), .. }
+        ) && let Widget::Button(button) = &widget
         {
-            anyhow::ensure!(button.image().is_some(), "Missing system symbol for {id}");
+            anyhow::ensure!(button.image().is_some(), "Missing icon for {id}");
         }
         if let Widget::Segments(segments) = &widget {
             match id {
                 "display" => segments.setControlSize(NSControlSize::Small),
-                "mode" => set_symbols(segments, &[("photo", "Single"), ("photo.stack", "Batch")]),
-                "comparison" | "comparison-compact" => set_symbols(
+                "mode" => set_icons(
+                    segments,
+                    &[(Icon::Image, "Single"), (Icon::Images, "Batch")],
+                )?,
+                "comparison" | "comparison-compact" => set_icons(
                     segments,
                     &[
-                        ("rectangle.lefthalf.inset.filled", "Split"),
-                        ("magnifyingglass", "Lens"),
-                        ("rectangle.split.2x1", "Side by side"),
+                        (Icon::SeparatorVertical, "Split"),
+                        (Icon::Search, "Lens"),
+                        (Icon::Columns2, "Side by side"),
                     ],
-                ),
+                )?,
                 _ => {}
             }
         }
         let container = widget.container(spec, mtm);
         let view = unsafe { NativeView::new(NonNull::from(&*container).cast(), window, cx) }?;
+        if available!(macos = 26.0)
+            && !available!(macos = 27.0)
+            && matches!(spec, Control::Tool { .. } | Control::Button { .. })
+            && let Some(layer) = container.layer()
+        {
+            layer.setCornerRadius(if matches!(spec, Control::Tool { .. }) {
+                14.
+            } else {
+                19.
+            });
+            layer.setMasksToBounds(true);
+        }
         widget.theme(&container, light, background);
         view.set_background(background, cx);
         unsafe {
@@ -569,7 +634,24 @@ impl Drop for Host {
 
 #[cfg(test)]
 mod tests {
-    use super::Events;
+    use super::{Events, Icon, NSSize, retina_image, template};
+
+    #[test]
+    fn native_templates_reuse_the_right_size_and_accessibility_description() {
+        objc2::rc::autoreleasepool(|_| {
+            let lens = template(Icon::Search, 14, Some("Lens")).unwrap();
+            let cached = template(Icon::Search, 14, Some("Lens")).unwrap();
+            assert!(std::ptr::eq(&*lens, &*cached));
+            assert!(lens.isTemplate());
+            assert_eq!(lens.size(), NSSize::new(14., 14.));
+            assert_eq!(lens.accessibilityDescription().unwrap().to_string(), "Lens");
+            let button = template(Icon::Search, 16, None).unwrap();
+            assert!(!std::ptr::eq(&*lens, &*button));
+            assert_eq!(button.size(), NSSize::new(16., 16.));
+            let retina = retina_image(Icon::ImageUpscale.svg().as_bytes(), 17).unwrap();
+            assert!(retina.isValid());
+        });
+    }
 
     #[test]
     fn continuous_values_only_send_distinct_steps() {

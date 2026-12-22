@@ -393,7 +393,7 @@ impl Studio {
             )
         };
         self.log(summary.clone());
-        if !self.active && self.prefs.notifications {
+        if !self.active && self.prefs.notifications && cx.active_window().is_none() {
             cx.show_system_notification(SystemNotification {
                 tag: "upscayl-job".into(),
                 title: "Upscayl".into(),

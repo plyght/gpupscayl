@@ -9,6 +9,7 @@ pub(crate) mod native;
 mod panels;
 pub(crate) mod performance;
 mod preferences;
+mod settings;
 mod sheets;
 mod viewer;
 mod widgets;
@@ -24,7 +25,8 @@ use gpui::{
     RenderImage, Window, div, prelude::*, px,
 };
 use jobs::Running;
-use sheets::{Sheet, Tab};
+use settings::{Settings, Tab};
+use sheets::Sheet;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -130,7 +132,7 @@ pub struct Studio {
     sheet: Option<Sheet>,
     picker: Option<Browser>,
     running: Option<Running>,
-    adapters: Option<Vec<upscayl_core::Adapter>>,
+    settings: Settings,
     toast: Option<String>,
     toast_id: usize,
     activity: Vec<String>,
@@ -176,7 +178,7 @@ impl Studio {
             sheet: error.map(Sheet::Error),
             picker: None,
             running: None,
-            adapters: None,
+            settings: Settings::default(),
             toast: None,
             toast_id: 0,
             activity: vec![],
@@ -335,11 +337,11 @@ impl Studio {
                 (true, _, "c") => self.copy_result(cx),
                 (true, _, "s") => self.pick(Pick::Output, cx),
                 (true, _, "b") => self.prefs.show_sidebar = !self.prefs.show_sidebar,
-                (true, _, ",") => self.sheet = Some(Sheet::Settings(Tab::General)),
+                (true, _, ",") => self.show_settings(Tab::General, window, cx),
                 (true, _, "r") => self.sheet = Some(Sheet::Recent),
                 (_, _, "f11") => window.toggle_fullscreen(),
-                (_, _, "?" | "f1") | (_, true, "/") => {
-                    self.sheet = Some(Sheet::Settings(Tab::Keys))
+                (_, _, "?" | "f1") | (_, true, "/") | (true, _, "/") => {
+                    self.show_settings(Tab::Keys, window, cx)
                 }
                 (_, _, "enter" | "return") if !self.busy() => self.start(cx),
                 (_, _, "escape") if self.running.is_some() => self.cancel(cx),
@@ -419,6 +421,7 @@ impl Render for Studio {
                 ".SystemUIFont"
             })
             .text_size(px(13.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .line_height(px(19.))
             .text_color(t.ink)
             .bg(t.paper)

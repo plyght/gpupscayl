@@ -2,7 +2,7 @@ use super::*;
 use gpui::{Action, KeyBinding, Menu, MenuItem, SystemMenuType};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Command {
+pub(super) enum Command {
     Open,
     Folder,
     Output,
@@ -34,7 +34,7 @@ enum Command {
 
 #[derive(Action, Clone, Copy, PartialEq, Eq, Debug)]
 #[action(namespace=upscayl,no_json)]
-pub(super) struct MenuAction(Command);
+pub(super) struct MenuAction(pub(super) Command);
 
 pub(crate) fn install(cx: &mut App) {
     if !cfg!(target_os = "macos") {
@@ -123,8 +123,8 @@ impl Studio {
             Folder => self.pick(Pick::Folder, cx),
             Output => self.pick(Pick::Output, cx),
             Recents => self.sheet = Some(Sheet::Recent),
-            Settings => self.sheet = Some(Sheet::Settings(Tab::General)),
-            Keys => self.sheet = Some(Sheet::Settings(Tab::Keys)),
+            Settings => self.show_settings(Tab::General, window, cx),
+            Keys => self.show_settings(Tab::Keys, window, cx),
             Copy => self.copy_result(cx),
             Paste => self.paste(cx),
             Models if !self.busy() => self.sheet = Some(Sheet::Models),

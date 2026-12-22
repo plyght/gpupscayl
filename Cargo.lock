@@ -3059,12 +3059,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lucide-static-svg"
-version = "1.94.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99135ed7309c67a1392d2e09068e169a52a99959ec32e06dc09b73b4a3a1fc96"
-
-[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5646,7 +5640,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
- "lucide-static-svg",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",

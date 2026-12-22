@@ -4,7 +4,7 @@ Upscayl GPUI is a native Rust image upscaler. Open a photo, drop a folder, paste
 
 The [Mac builds](https://github.com/plyght/gpupscayl/actions/workflows/mac.yml) include Apple Silicon app bundles, window screenshots, and measurements from macOS 26 and 27. Choose a successful run and download the artifact for your OS. The apps are ad hoc signed and have no Apple notarization. Gatekeeper may block a downloaded copy.
 
-On Mac, GPUI draws the image viewer and hosts [AppKit controls](screenshots/macos-settings.png) including switches, continuous sliders, segmented controls, buttons and a zoom menu. macOS 26 and later use the system’s Liquid Glass button style. File and folder selection uses the system picker. With the Metal Toolchain available, `cargo bundle` compiles GPUI’s shaders during the build. Otherwise GPUI compiles them at startup.
+On Mac, GPUI draws the viewer and hosts native AppKit switches, sliders, segmented controls, buttons and a zoom menu. Open [Settings](screenshots/macos-settings.png) with ⌘, on Mac or Ctrl+, on Linux and Windows. It opens in its own window, and changes apply immediately. Close it with ⌘W or Ctrl+W to keep working in the editor. macOS 26 and later use the system’s Liquid Glass button style. File and folder selection uses the system picker. With the Metal Toolchain available, `cargo bundle` compiles GPUI’s shaders during the build. Otherwise GPUI compiles them at startup.
 
 Use a current stable Rust toolchain with Cargo, rustfmt and Clippy. Rust 1.100.1 was used for development. Run these commands from the directory containing this file.
 
@@ -19,7 +19,7 @@ The first command starts the app. The second builds a release for the current ma
 - On Linux, use a C toolchain, pkg-config and the OpenSSL, Fontconfig, FreeType, X11, xkbcommon, xkbcommon-x11 and Wayland development libraries. GPUI can render with Vulkan or OpenGL. The executable is `target/bundle/Upscayl/upscayl`. The generated desktop entry points to this location. The terminal commands work without a display.
 - On Windows, use the Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. The executable is `target/bundle/Upscayl/Upscayl.exe`. Linux and Windows can use a hardware GPU or the CPU. To choose a specific adapter, open **Settings → Processing → GPU**.
 
-**AI model** shows the download size for the current scale. Use the download icon to install a model, or **Install all** to cache all eight weight files for offline use. Only model downloads require network access. Each built-in file is checked against its expected size and SHA-256 digest. **Settings → Processing → Model folder** opens the cache. Set `UPSCAYL_MODELS_DIR` or use `--models-dir` to change its location. The source links in the model picker open in your browser.
+Click the current **AI model** to see descriptions and download sizes for the selected scale. Use the download icon to install a model, or **Install all** to cache all eight weight files for offline use. Only model downloads require network access. Each built-in file is checked against its expected size and SHA-256 digest. **Settings → Processing → Model folder** opens the cache. Set `UPSCAYL_MODELS_DIR` or use `--models-dir` to change its location. The source links in the model picker open in your browser.
 
 - PULSE Clean is the default for clean photos. PULSE Fast is the smallest option. Both have native 2× and 4× weights.
 - Photo S and Photo M target everyday pictures and compressed JPEGs. Anime S and Illustration S target animation and drawn artwork. These four run at 4×.

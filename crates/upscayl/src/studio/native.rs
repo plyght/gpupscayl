@@ -2,11 +2,8 @@ mod host;
 
 use super::*;
 use anyhow::Context as _;
-use gpui::{
-    AnyElement, Bounds, Hsla, IntoElement, RenderOnce, canvas, fill, linear_color_stop,
-    linear_gradient, point, size,
-};
-use objc2::{MainThreadMarker, available, rc::Retained};
+use gpui::{AnyElement, Hsla, IntoElement, RenderOnce};
+use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSView, NSWindow, NSWindowAnimationBehavior};
 use objc2_metal::MTLDevice;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -64,13 +61,13 @@ enum Control {
     },
     Button {
         title: String,
-        symbol: Option<&'static str>,
+        icon: Option<Icon>,
         primary: bool,
         enabled: bool,
     },
     Tool {
         label: String,
-        symbol: &'static str,
+        icon: Icon,
         enabled: bool,
     },
     Zoom {
@@ -99,33 +96,6 @@ struct Native {
     background: Hsla,
     handler: Handler,
     fallback: AnyElement,
-}
-
-fn shadow_edges(background: Hsla, insets: (f32, f32)) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let (x, y) = (px(insets.0), px(insets.1));
-            let width = bounds.size.width;
-            let height = bounds.size.height;
-            let left = bounds.origin;
-            for (origin, area, angle) in [
-                (left, size(width, y), 180.),
-                (point(left.x, bounds.bottom() - y), size(width, y), 0.),
-                (left, size(x, height), 90.),
-                (point(bounds.right() - x, left.y), size(x, height), 270.),
-            ] {
-                let gradient = linear_gradient(
-                    angle,
-                    linear_color_stop(background, 0.20),
-                    linear_color_stop(background.opacity(0.), 1.),
-                );
-                window.paint_quad(fill(Bounds::new(origin, area), gradient));
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
 }
 
 impl RenderOnce for Native {
@@ -191,10 +161,6 @@ impl RenderOnce for Native {
             if x == 0. && y == 0. {
                 return view.into_any_element();
             }
-            let soften = self.light
-                && matches!(self.spec, Control::Button { .. } | Control::Tool { .. })
-                && available!(macos = 26.0)
-                && !available!(macos = 27.0);
             div()
                 .size_full()
                 .relative()
@@ -205,10 +171,7 @@ impl RenderOnce for Native {
                         .right(-px(x))
                         .top(-px(y))
                         .bottom(-px(y))
-                        .child(view)
-                        .when(soften, |v| {
-                            v.child(shadow_edges(self.background, self.spec.insets()))
-                        }),
+                        .child(view),
                 )
                 .into_any_element()
         })
@@ -337,14 +300,14 @@ impl Adapter<'_> {
         &self,
         id: &'static str,
         title: String,
-        symbol: Option<&'static str>,
+        icon: Option<Icon>,
         primary: bool,
         fallback: impl IntoElement,
         f: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
     ) -> AnyElement {
         let spec = Control::Button {
             title,
-            symbol,
+            icon,
             primary,
             enabled: self.enabled,
         };
@@ -355,13 +318,13 @@ impl Adapter<'_> {
         &self,
         id: &'static str,
         label: String,
-        symbol: &'static str,
+        icon: Icon,
         fallback: impl IntoElement,
         f: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
     ) -> AnyElement {
         let spec = Control::Tool {
             label,
-            symbol,
+            icon,
             enabled: self.enabled,
         };
         self.attach(id, spec, fallback, move |s, _, w, cx| f(s, w, cx))

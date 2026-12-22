@@ -189,6 +189,15 @@ fn clamp_pan(delta: f32, length: f32, display: f32) -> f32 {
 }
 
 impl Studio {
+    fn show_status(&self) -> bool {
+        self.current().is_some_and(|item| {
+            self.batch
+                || !self.prefs.show_sidebar
+                || item.exported.is_some()
+                || item.failure.is_some()
+        })
+    }
+
     pub(super) fn layout(&mut self, window: &Window) -> Layout {
         let size = window.viewport_size();
         let width = f32::from(size.width);
@@ -203,11 +212,12 @@ impl Studio {
         } else {
             0.
         };
+        let status = if self.show_status() { STATUS } else { 0. };
         let viewport = Rect {
             x: sidebar + 1.,
             y: TOP + 1.,
             w: (width - sidebar - EDGE - 2.).max(1.),
-            h: (height - TOP - EDGE - STATUS - film - 2.).max(1.),
+            h: (height - TOP - EDGE - status - film - 2.).max(1.),
         };
         let pair = self.viewer.result.is_some()
             && self.viewer.view == View::Compare
@@ -431,7 +441,9 @@ impl Studio {
                     .overflow_hidden()
                     .child(content),
             )
-            .child(self.panels.footer(layout.film))
+            .when(self.show_status(), |view| {
+                view.child(self.panels.footer(layout.film))
+            })
     }
 
     fn welcome(&self, t: Theme, cx: &Context<Self>) -> Div {
@@ -508,6 +520,7 @@ impl Studio {
             .child(
                 div()
                     .id("try-photo")
+                    .aria_label("Try the sample image")
                     .cursor_pointer()
                     .mb(px(21.))
                     .child(art)
@@ -525,11 +538,6 @@ impl Studio {
                 .line_height(px(28.))
                 .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(t.small(if cfg!(target_os = "macos") {
-                "PNG, JPEG, HEIC, HEIF, AVIF, WebP, TIFF, BMP or GIF"
-            } else {
-                "PNG, JPEG, WebP, TIFF, BMP or GIF"
-            }))
             .child(
                 row()
                     .gap(px(10.))
@@ -544,14 +552,11 @@ impl Studio {
                             )
                             .height(34.)
                             .primary()
-                            .icon(
-                                if batch {
-                                    Icon::FolderOpen
-                                } else {
-                                    Icon::ImagePlus
-                                },
-                                if batch { "folder" } else { "photo.badge.plus" },
-                            )
+                            .icon(if batch {
+                                Icon::FolderOpen
+                            } else {
+                                Icon::ImagePlus
+                            })
                             .press(|s, _, cx| {
                                 s.pick(if s.batch { Pick::Folder } else { Pick::Images }, cx)
                             }),
