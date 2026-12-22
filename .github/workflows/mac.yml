@@ -1,0 +1,72 @@
+name: Mac
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS ${{ matrix.os }} · Apple silicon
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: 26
+            runner: macos-26
+          - os: 27
+            runner: xcode-27
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      UPSCAYL_MODELS_DIR: ${{ github.workspace }}/target/test-models
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check native build host
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "${{ matrix.os }}"
+          xcodebuild -version
+          rustc --version
+          system_profiler SPDisplaysDataType
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+          key: mac-${{ matrix.os }}-rust-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: mac-${{ matrix.os }}-rust-
+      - name: Package the native app
+        run: |
+          cargo bundle
+          app=target/bundle/Upscayl.app
+          codesign --verify --deep --strict "$app"
+          file "$app/Contents/MacOS/Upscayl"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "Upscayl-macOS-${{ matrix.os }}-arm64.zip"
+      - name: Upload app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Upscayl-macOS-${{ matrix.os }}-arm64
+          path: Upscayl-macOS-${{ matrix.os }}-arm64.zip
+          if-no-files-found: error
+      - name: Exercise Core ML
+        run: |
+          exe=target/bundle/Upscayl.app/Contents/MacOS/Upscayl
+          "$exe" models --download all
+          "$exe" benchmark --model clean --engine coreml
+      - name: Check source and run native tests
+        run: |
+          cargo format
+          cargo typecheck
+          cargo lint
+          cargo tests
+          cargo test-images
