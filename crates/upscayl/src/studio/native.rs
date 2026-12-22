@@ -1,8 +1,44 @@
 mod host;
 
 use super::*;
+use anyhow::Context as _;
 use gpui::{AnyElement, Hsla, IntoElement, RenderOnce};
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSView, NSWindow, NSWindowAnimationBehavior};
+use objc2_metal::MTLDevice;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::rc::Rc;
+
+pub(crate) fn prepare_window(window: &Window) {
+    if let Ok(native) = native_window(window) {
+        native.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    }
+}
+
+pub(crate) fn prepare_metal(profiling: bool) {
+    objc2::rc::autoreleasepool(|_| {
+        let start = std::time::Instant::now();
+        if let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice()
+            && profiling
+        {
+            eprintln!(
+                "Metal device {} ready after {:.2} ms",
+                device.name(),
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
+    });
+}
+
+pub(super) fn native_window(window: &Window) -> anyhow::Result<Retained<NSWindow>> {
+    MainThreadMarker::new().context("AppKit requires the main thread")?;
+    let handle = HasWindowHandle::window_handle(window).map_err(anyhow::Error::msg)?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        anyhow::bail!("Missing AppKit window");
+    };
+    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    view.window().context("View is detached from its window")
+}
 
 #[derive(Clone, PartialEq)]
 enum Control {
@@ -22,6 +58,11 @@ enum Control {
         title: String,
         symbol: Option<&'static str>,
         primary: bool,
+        enabled: bool,
+    },
+    Tool {
+        label: String,
+        symbol: &'static str,
         enabled: bool,
     },
     Segments {
@@ -226,6 +267,22 @@ impl Adapter<'_> {
             title,
             symbol,
             primary,
+            enabled: self.enabled,
+        };
+        self.attach(id, spec, fallback, move |s, _, w, cx| f(s, w, cx))
+    }
+
+    pub fn tool(
+        &self,
+        id: &'static str,
+        label: String,
+        symbol: &'static str,
+        fallback: impl IntoElement,
+        f: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + 'static,
+    ) -> AnyElement {
+        let spec = Control::Tool {
+            label,
+            symbol,
             enabled: self.enabled,
         };
         self.attach(id, spec, fallback, move |s, _, w, cx| f(s, w, cx))

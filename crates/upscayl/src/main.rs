@@ -42,6 +42,7 @@ fn main() -> Result<()> {
 }
 
 fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<()> {
+    studio::prepare(inputs.is_empty(), session.is_some());
     let status = session.as_ref().map(Session::status);
     let trace = session.as_ref().map(Session::timer);
     let mark = move |name| {
@@ -86,6 +87,7 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
         };
         let bounds = Bounds::centered(None, size, cx);
         let options = WindowOptions {
+            show: !cfg!(target_os = "macos"),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(gpui::size(px(820.), px(596.))),
             titlebar: Some(TitlebarOptions {
@@ -107,6 +109,8 @@ fn open(paths: Paths, inputs: Vec<PathBuf>, session: Option<Session>) -> Result<
                 session.start(&studio, window, cx);
             }
             window.focus(&studio.focus_handle(cx), cx);
+            #[cfg(target_os = "macos")]
+            studio::native::prepare_window(window);
             window.activate_window();
             mark("studio_ready_ms");
             studio

@@ -102,8 +102,18 @@ impl Studio {
         if self.busy() || self.entries.is_empty() {
             return;
         }
-        let source = self.current().and_then(|e| Some((e.size?, e.path.clone())));
-        let export = self.export().map(|e| (e.dimensions, e.path.clone()));
+        let Some(entry) = self.entries.get(self.selected) else {
+            return;
+        };
+        let source = entry.size.map(|size| (size, &entry.path));
+        let export = entry.exported.as_ref().map(|e| (e.dimensions, &e.path));
+        if [source, export]
+            .into_iter()
+            .flatten()
+            .all(|((w, h), _)| w.max(h) <= files::PREVIEW_EDGE)
+        {
+            return;
+        }
         let result = self.viewer.result.is_some();
         let pair = self.viewer.view == View::Compare;
         let lens = result && pair && self.prefs.compare == Compare::Lens;
@@ -147,20 +157,16 @@ impl Studio {
                 }
                 continue;
             };
-            detail.display = detail::plan(
-                size,
-                photo,
-                clip,
-                density,
-                detail.frame.as_ref().map(|(c, _)| *c),
-            )
-            .is_none();
+            detail.display = detail.frame.as_ref().is_some_and(|(current, _)| {
+                detail::plan(size, photo, clip, density, Some(*current)).is_none()
+            });
             if detail.display || detail.pending || detail.failed {
                 continue;
             }
             detail.pending = true;
             let version = detail.version;
             let cached = detail.pixels.clone();
+            let path = path.clone();
             let task = cx.background_executor().spawn(async move {
                 let pixels = match cached {
                     Some(img) => img,

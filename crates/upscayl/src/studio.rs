@@ -5,7 +5,7 @@ mod files;
 mod jobs;
 pub(crate) mod menus;
 #[cfg(target_os = "macos")]
-mod native;
+pub(crate) mod native;
 mod panels;
 pub(crate) mod performance;
 mod preferences;
@@ -34,6 +34,22 @@ use viewer::{View, Viewer};
 use widgets::Widgets;
 
 type Picture = Arc<RenderImage>;
+
+pub(crate) fn prepare(with_sample: bool, profiling: bool) {
+    if with_sample || cfg!(target_os = "macos") {
+        let _ = std::thread::Builder::new()
+            .name("Prepare window".into())
+            .spawn(move || {
+                #[cfg(target_os = "macos")]
+                native::prepare_metal(profiling);
+                #[cfg(not(target_os = "macos"))]
+                let _ = profiling;
+                if with_sample {
+                    viewer::welcome_image();
+                }
+            });
+    }
+}
 
 fn retire(photo: Picture, cx: &mut Context<Studio>) {
     cx.defer(move |cx| cx.drop_image(photo, None));

@@ -1,9 +1,10 @@
+use crate::studio::native::native_window;
 use anyhow::{Context, Result, bail, ensure};
 use block2::RcBlock;
-use objc2::{AnyThread, MainThreadMarker, available, rc::Retained};
+use objc2::{AnyThread, available, rc::Retained};
 use objc2_app_kit::{
     NSAccessibility, NSBezelStyle, NSButton, NSControl, NSSegmentedControl, NSSlider, NSSwitch,
-    NSView, NSWindow,
+    NSView,
 };
 use objc2_core_foundation::{CFMutableData, CFString};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess};
@@ -12,7 +13,6 @@ use objc2_image_io::CGImageDestination;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     fs,
     io::Write,
@@ -49,16 +49,6 @@ fn window_id(window: &gpui::Window) -> Result<u32> {
     let id = u32::try_from(native.windowNumber())?;
     ensure!(native.isVisible() && id > 0, "Window is not visible");
     Ok(id)
-}
-
-fn native_window(window: &gpui::Window) -> Result<Retained<NSWindow>> {
-    MainThreadMarker::new().context("AppKit window capture requires the main thread")?;
-    let handle = HasWindowHandle::window_handle(window).map_err(anyhow::Error::msg)?;
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        bail!("Missing AppKit window");
-    };
-    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
-    view.window().context("View is detached from its window")
 }
 
 fn find_control(root: Retained<NSView>, id: &NSString) -> Option<Retained<NSView>> {

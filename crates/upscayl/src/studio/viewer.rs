@@ -8,6 +8,17 @@ use std::sync::OnceLock;
 mod precision;
 use precision::{Refinement, Sample};
 
+pub(super) fn welcome_image() -> &'static Picture {
+    static IMAGE: OnceLock<Picture> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        files::picture(
+            image::load_from_memory(crate::prefs::SAMPLE)
+                .expect("bundled sample")
+                .into_rgba8(),
+        )
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum View {
     Original,
@@ -424,16 +435,7 @@ impl Studio {
     }
 
     fn welcome(&self, t: Theme, cx: &Context<Self>) -> Div {
-        static SAMPLE: OnceLock<Picture> = OnceLock::new();
-        let sample = SAMPLE
-            .get_or_init(|| {
-                files::picture(
-                    image::load_from_memory(include_bytes!("../../assets/alpine-lake.jpg"))
-                        .expect("bundled sample")
-                        .into_rgba8(),
-                )
-            })
-            .clone();
+        let sample = welcome_image().clone();
         let batch = self.batch;
         let bg = if t.light { 0xe4e7ed } else { 0x2a2c32 };
         let art = div()

@@ -30,12 +30,41 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibilityProtocols", "NSAppearance", "NSApplication", "NSOpenPanel", "NSPanel", "NSSavePanel", "block2", "objc2-uniform-type-identifiers", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSImage", "NSResponder", "NSSegmentedCell", "NSSegmentedControl", "NSSlider", "NSSliderCell", "NSSwitch", "NSTintProminence", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSObject", "NSGeometry", "NSArray", "NSError", "NSURL"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSAccessibilityProtocols",
+    "NSAppearance",
+    "NSApplication",
+    "NSButton",
+    "NSButtonCell",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSImage",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSResponder",
+    "NSSavePanel",
+    "NSSegmentedCell",
+    "NSSegmentedControl",
+    "NSSlider",
+    "NSSliderCell",
+    "NSSwitch",
+    "NSTintProminence",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+    "objc2-uniform-type-identifiers",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSGeometry", "NSObject", "NSString", "NSURL"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
-objc2-screen-capture-kit = {version="0.3.2", default-features=false, features=["std","SCShareableContent","SCScreenshotManager","SCStream","block2","objc2-core-graphics","objc2-core-foundation"]}
-objc2-quartz-core = {version="0.3.2", default-features=false, features=["std","CALayer","objc2-core-graphics"]}
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "SCScreenshotManager", "SCShareableContent", "SCStream"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-graphics"] }
 block2 = "0.6.2"
-objc2-core-graphics = {version = "0.3.2", default-features = false, features = ["std", "CGGeometry", "CGWindow", "CGImage"]}
-objc2-core-foundation = {version = "0.3.2", default-features = false, features = ["std", "CFURL", "CFString"]}
-objc2-image-io = {version = "0.3.2", default-features = false, features = ["std", "CGImageDestination", "objc2-core-graphics"]}
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGGeometry", "CGImage", "CGWindow"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFURL"] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageDestination", "objc2-core-graphics"] }

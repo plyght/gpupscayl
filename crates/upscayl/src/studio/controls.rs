@@ -64,14 +64,13 @@ impl Studio {
                     .child(mark(t))
                     .child(label("Upscayl", 16.).font_weight(FontWeight::SEMIBOLD)),
             )
-            .child(
-                t.icon_btn(
-                    "hide-side",
-                    Icon::PanelLeft,
-                    format!("Hide sidebar  {MOD}B"),
-                )
-                .on_click(click(cx, |s, _, _| s.prefs.show_sidebar = false)),
-            );
+            .child(Widgets::new(t, cx).on(t.paper).tool(
+                "hide-side",
+                Icon::PanelLeft,
+                "sidebar.left",
+                format!("Hide sidebar  {MOD}B"),
+                |s, _, _| s.prefs.show_sidebar = false,
+            ));
         let mode = Widgets::new(t, cx)
             .on(t.paper)
             .enabled(!self.busy())
@@ -109,42 +108,48 @@ impl Studio {
                 .opacity(0.60)
                 .child(div().absolute().inset_0().occlude());
         }
+        #[cfg(not(target_os = "macos"))]
+        let settings = row()
+            .id("preferences")
+            .cursor_pointer()
+            .rounded_full()
+            .h(px(28.))
+            .px(px(6.))
+            .gap(px(6.))
+            .text_color(t.secondary())
+            .hover(move |s| s.bg(t.ink(0.08)).text_color(t.ink))
+            .child(t.glyph(Icon::Settings, 15.))
+            .child(label("Settings", 12.))
+            .on_click(click(cx, |s, _, _| {
+                s.sheet = Some(Sheet::Settings(Tab::General))
+            }));
+        #[cfg(target_os = "macos")]
+        let settings = Widgets::new(t, cx)
+            .on(t.paper)
+            .button("preferences", "Settings", 107.)
+            .icon(Icon::Settings, "gearshape")
+            .press(|s, _, _| s.sheet = Some(Sheet::Settings(Tab::General)));
         let footer = row()
             .px(px(12.))
             .h(px(44.))
             .flex_none()
             .gap(px(4.))
-            .child(
-                row()
-                    .id("preferences")
-                    .cursor_pointer()
-                    .rounded_full()
-                    .h(px(28.))
-                    .px(px(6.))
-                    .gap(px(6.))
-                    .text_color(t.secondary())
-                    .hover(move |s| s.bg(t.ink(0.08)).text_color(t.ink))
-                    .child(t.glyph(Icon::Settings, 15.))
-                    .child(label("Settings", 12.))
-                    .on_click(click(cx, |s, _, _| {
-                        s.sheet = Some(Sheet::Settings(Tab::General))
-                    })),
-            )
+            .child(settings)
             .child(spacer())
-            .child(
-                t.icon_btn(
-                    "recents",
-                    Icon::ClockFading,
-                    format!("Recent images  {MOD}R"),
-                )
-                .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Recent))),
-            )
-            .child(
-                t.icon_btn("keys", Icon::Keyboard, "Keyboard shortcuts  F1")
-                    .on_click(click(cx, |s, _, _| {
-                        s.sheet = Some(Sheet::Settings(Tab::Keys))
-                    })),
-            );
+            .child(Widgets::new(t, cx).on(t.paper).tool(
+                "recents",
+                Icon::ClockFading,
+                "clock.arrow.circlepath",
+                format!("Recent images  {MOD}R"),
+                |s, _, _| s.sheet = Some(Sheet::Recent),
+            ))
+            .child(Widgets::new(t, cx).on(t.paper).tool(
+                "keys",
+                Icon::Keyboard,
+                "keyboard",
+                "Keyboard shortcuts  F1",
+                |s, _, _| s.sheet = Some(Sheet::Settings(Tab::Keys)),
+            ));
         column()
             .w(px(layout.sidebar))
             .h_full()
@@ -212,10 +217,13 @@ impl Studio {
                         )
                         .on_click(click(cx, |s, _, cx| s.pick(Pick::Images, cx))),
                 )
-                .child(
-                    t.icon_btn("remove", Icon::X, "Remove selected image")
-                        .on_click(click(cx, |s, _, cx| s.remove(cx))),
-                )
+                .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
+                    "remove",
+                    Icon::X,
+                    "xmark",
+                    "Remove selected image",
+                    |s, _, cx| s.remove(cx),
+                ))
         } else {
             let batch = self.batch;
             row()
@@ -254,10 +262,13 @@ impl Studio {
                             s.pick(if batch { Pick::Folder } else { Pick::Images }, cx)
                         })),
                 )
-                .child(
-                    t.icon_btn("paste", Icon::ClipboardPaste, format!("Paste  {MOD}V"))
-                        .on_click(click(cx, |s, _, cx| s.paste(cx))),
-                )
+                .child(Widgets::new(t, cx).on(t.paper).enabled(!self.busy()).tool(
+                    "paste",
+                    Icon::ClipboardPaste,
+                    "clipboard",
+                    format!("Paste  {MOD}V"),
+                    |s, _, cx| s.paste(cx),
+                ))
         }
     }
 
@@ -533,6 +544,7 @@ impl Studio {
         let compact = width < 855.;
         let ready = self.viewer.result.is_some();
         let has_image = !self.entries.is_empty();
+        let tools = Widgets::new(t, cx).on(t.paper);
         let icon = |id, svg, title| t.icon_btn(id, svg, title);
         let mut top = row()
             .flex_none()
@@ -547,20 +559,29 @@ impl Studio {
             .pr(px(12.))
             .gap(px(4.))
             .when(!panel, |r| {
-                r.child(
-                    icon("show-side", Icon::PanelLeft, "Show sidebar")
-                        .on_click(click(cx, |s, _, _| s.prefs.show_sidebar = true)),
-                )
+                r.child(tools.tool(
+                    "show-side",
+                    Icon::PanelLeft,
+                    "sidebar.left",
+                    "Show sidebar",
+                    |s, _, _| s.prefs.show_sidebar = true,
+                ))
             })
             .when(self.entries.len() > 1, |r| {
-                r.child(
-                    icon("prev", Icon::ChevronLeft, "Previous image")
-                        .on_click(click(cx, |s, _, cx| s.navigate(-1, cx))),
-                )
-                .child(
-                    icon("next", Icon::ChevronRight, "Next image")
-                        .on_click(click(cx, |s, _, cx| s.navigate(1, cx))),
-                )
+                r.child(tools.tool(
+                    "prev",
+                    Icon::ChevronLeft,
+                    "chevron.left",
+                    "Previous image",
+                    |s, _, cx| s.navigate(-1, cx),
+                ))
+                .child(tools.tool(
+                    "next",
+                    Icon::ChevronRight,
+                    "chevron.right",
+                    "Next image",
+                    |s, _, cx| s.navigate(1, cx),
+                ))
             })
             .child(
                 draggable()
@@ -600,6 +621,34 @@ impl Studio {
                         .on_click(click(cx, move |s, _, _| s.set_compare(mode))),
                 );
             }
+            #[cfg(target_os = "macos")]
+            let group = {
+                let modes = [Compare::Split, Compare::Lens, Compare::SideBySide];
+                let selected = modes
+                    .iter()
+                    .position(|&mode| self.viewer.view == View::Compare && mode == compare);
+                let labels = if compact {
+                    vec![String::new(); 3]
+                } else {
+                    vec!["Split".into(), "Lens".into(), "Side by side".into()]
+                };
+                let id = if compact {
+                    "comparison-compact"
+                } else {
+                    "comparison"
+                };
+                div()
+                    .h(px(30.))
+                    .w(px(if compact { 115. } else { 281. }))
+                    .flex_none()
+                    .child(
+                        tools
+                            .appkit()
+                            .segments(id, labels, selected, group, move |s, i, _| {
+                                s.set_compare(modes[i])
+                            }),
+                    )
+            };
             top = top.child(group).child(t.separator());
         }
         if has_image {
@@ -611,10 +660,13 @@ impl Studio {
             top = top.child(
                 row()
                     .gap(px(1.))
-                    .child(
-                        icon("zoom-out", Icon::Minus, "Zoom out  −")
-                            .on_click(click(cx, |s, _, _| s.viewer.zoom_by(0.8))),
-                    )
+                    .child(tools.tool(
+                        "zoom-out",
+                        Icon::Minus,
+                        "minus",
+                        "Zoom out  −",
+                        |s, _, _| s.viewer.zoom_by(0.8),
+                    ))
                     .child(
                         row()
                             .id("zoom")
@@ -630,32 +682,42 @@ impl Studio {
                             .on_click(click(cx, |s, _, _| s.sheet = Some(Sheet::Zoom))),
                     )
                     .child(
-                        icon("zoom-in", Icon::Plus, "Zoom in  +")
-                            .on_click(click(cx, |s, _, _| s.viewer.zoom_by(1.25))),
+                        tools.tool("zoom-in", Icon::Plus, "plus", "Zoom in  +", |s, _, _| {
+                            s.viewer.zoom_by(1.25)
+                        }),
                     ),
             );
             if ready {
                 top = top
                     .child(t.separator())
-                    .child(
-                        icon("copy", Icon::Copy, "Copy output image")
-                            .on_click(click(cx, |s, _, cx| s.copy_result(cx))),
-                    )
-                    .child(
-                        icon("reveal", Icon::FolderOpen, "Show output in folder")
-                            .on_click(click(cx, |s, _, cx| s.reveal(cx))),
-                    );
+                    .child(tools.tool(
+                        "copy",
+                        Icon::Copy,
+                        "doc.on.doc",
+                        "Copy output image",
+                        |s, _, cx| s.copy_result(cx),
+                    ))
+                    .child(tools.tool(
+                        "reveal",
+                        Icon::FolderOpen,
+                        "folder",
+                        "Show output in folder",
+                        |s, _, cx| s.reveal(cx),
+                    ));
             }
         }
         if width > 620. || !ready {
-            top = top.child(
-                icon(
-                    "fullscreen",
-                    if full { Icon::Minimize } else { Icon::Expand },
-                    "Toggle full screen  F11",
-                )
-                .on_click(click(cx, |_, w, _| w.toggle_fullscreen())),
-            );
+            top = top.child(tools.tool(
+                "fullscreen",
+                if full { Icon::Minimize } else { Icon::Expand },
+                if full {
+                    "arrow.down.right.and.arrow.up.left"
+                } else {
+                    "arrow.up.left.and.arrow.down.right"
+                },
+                "Toggle full screen  F11",
+                |_, w, _| w.toggle_fullscreen(),
+            ));
         }
         if !mac && !full {
             top = top
@@ -751,26 +813,44 @@ impl Studio {
             }
             bar = bar.child(spacer());
             if self.viewer.result.is_some() {
-                bar = bar.child(
-                    t.track().h(px(25.)).p(px(2.)).children(
-                        [
-                            (View::Original, "Original"),
-                            (View::Compare, "Compare"),
-                            (View::Result, "Upscaled"),
-                        ]
-                        .map(|(view, text)| {
-                            t.segment(text, self.viewer.view == view)
-                                .flex_none()
-                                .px(px(if compact { 6. } else { 10. }))
-                                .text_size(px(11.))
-                                .child(text)
-                                .on_click(click(cx, move |s, _, _| {
-                                    s.viewer.view = view;
-                                    s.viewer.reset();
-                                }))
-                        }),
-                    ),
+                let group = t.track().h(px(25.)).p(px(2.)).children(
+                    [
+                        (View::Original, "Original"),
+                        (View::Compare, "Compare"),
+                        (View::Result, "Upscaled"),
+                    ]
+                    .map(|(view, text)| {
+                        t.segment(text, self.viewer.view == view)
+                            .flex_none()
+                            .px(px(if compact { 6. } else { 10. }))
+                            .text_size(px(11.))
+                            .child(text)
+                            .on_click(click(cx, move |s, _, _| {
+                                s.viewer.view = view;
+                                s.viewer.reset();
+                            }))
+                    }),
                 );
+                #[cfg(target_os = "macos")]
+                let group = {
+                    let modes = [View::Original, View::Compare, View::Result];
+                    let selected = modes.iter().position(|mode| *mode == self.viewer.view);
+                    div()
+                        .h(px(26.))
+                        .w(px(if compact { 206. } else { 233. }))
+                        .flex_none()
+                        .child(Widgets::new(t, cx).on(t.pane).appkit().segments(
+                            "display",
+                            vec!["Original".into(), "Compare".into(), "Upscaled".into()],
+                            selected,
+                            group,
+                            move |s, i, _| {
+                                s.viewer.view = modes[i];
+                                s.viewer.reset();
+                            },
+                        ))
+                };
+                bar = bar.child(group);
             }
         } else {
             bar = bar
@@ -882,18 +962,27 @@ impl Studio {
         }
         strip
             .child(spacer())
-            .child(
-                t.icon_btn("add-images", Icon::ImagePlus, "Add images")
-                    .on_click(click(cx, |s, _, cx| s.pick(Pick::Images, cx))),
-            )
-            .child(
-                t.icon_btn("add-folder", Icon::FolderPlus, "Add folder")
-                    .on_click(click(cx, |s, _, cx| s.pick(Pick::Folder, cx))),
-            )
-            .child(
-                t.icon_btn("clear", Icon::Trash, "Clear queue")
-                    .on_click(click(cx, |s, _, cx| s.clear(cx))),
-            )
+            .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
+                "add-images",
+                Icon::ImagePlus,
+                "photo.badge.plus",
+                "Add images",
+                |s, _, cx| s.pick(Pick::Images, cx),
+            ))
+            .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
+                "add-folder",
+                Icon::FolderPlus,
+                "folder.badge.plus",
+                "Add folder",
+                |s, _, cx| s.pick(Pick::Folder, cx),
+            ))
+            .child(Widgets::new(t, cx).on(t.pane).enabled(!self.busy()).tool(
+                "clear",
+                Icon::Trash,
+                "trash",
+                "Clear queue",
+                |s, _, cx| s.clear(cx),
+            ))
     }
 
     pub(super) fn with_resize_edges(

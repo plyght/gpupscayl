@@ -132,17 +132,23 @@ impl Widget {
                 slider.setAltIncrementValue(1.);
                 (Self::Slider(slider), sel!(sliderChanged:))
             }
-            Control::Button { .. } => {
+            Control::Button { .. } | Control::Tool { .. } => {
                 let button = NSButton::new(mtm);
+                let tool = matches!(spec, Control::Tool { .. });
                 button.setButtonType(NSButtonType::MomentaryPushIn);
                 button.setBordered(true);
+                button.setShowsBorderOnlyWhileMouseInside(tool);
                 button.setBezelStyle(if available!(macos = 26.0) {
                     NSBezelStyle::Glass
                 } else {
                     NSBezelStyle::Push
                 });
                 if available!(macos = 26.0) {
-                    button.setBorderShape(NSControlBorderShape::Capsule);
+                    button.setBorderShape(if tool {
+                        NSControlBorderShape::Circle
+                    } else {
+                        NSControlBorderShape::Capsule
+                    });
                 }
                 (Self::Button(button), sel!(buttonPressed:))
             }
@@ -196,6 +202,7 @@ impl Widget {
         let enabled = match spec {
             Control::Switch { enabled, .. }
             | Control::Button { enabled, .. }
+            | Control::Tool { enabled, .. }
             | Control::Segments { enabled, .. } => *enabled,
             Control::Slider {
                 min, max, enabled, ..
@@ -328,9 +335,41 @@ impl Widget {
                     }
                 }
             }
+            (Self::Button(v), Control::Tool { label, symbol, .. }) => {
+                if !matches!(previous, Some(Control::Tool { label: old, symbol: asset, .. }) if old == label && asset == symbol)
+                {
+                    let description = NSString::from_str(label);
+                    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                        &NSString::from_str(symbol),
+                        Some(&description),
+                    );
+                    v.setTitle(&NSString::new());
+                    v.setImage(image.as_deref());
+                    v.setImagePosition(NSCellImagePosition::ImageOnly);
+                    v.setAccessibilityLabel(Some(&description));
+                    v.setToolTip(Some(&description));
+                }
+            }
             _ => debug_assert!(false, "Changing control type requires a new native host"),
         }
         events.applying.set(false);
+    }
+}
+
+fn set_symbols(segments: &NSSegmentedControl, symbols: &[(&str, &str)]) {
+    for (index, (symbol, label)) in symbols.iter().enumerate() {
+        let description = NSString::from_str(label);
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            Some(&description),
+        );
+        let index = index as isize;
+        if let Some(image) = image {
+            segments.setImage_forSegment(Some(&image), index);
+        } else {
+            segments.setLabel_forSegment(&description, index);
+        }
+        segments.setToolTip_forSegment(Some(&description), index);
     }
 }
 
@@ -359,6 +398,26 @@ impl Host {
         control.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
         control.setWantsLayer(true);
         widget.apply(None, spec, target.ivars());
+        if matches!(spec, Control::Tool { .. })
+            && let Widget::Button(button) = &widget
+        {
+            anyhow::ensure!(button.image().is_some(), "Missing system symbol for {id}");
+        }
+        if let Widget::Segments(segments) = &widget {
+            match id {
+                "display" => segments.setControlSize(NSControlSize::Small),
+                "mode" => set_symbols(segments, &[("photo", "Single"), ("photo.stack", "Batch")]),
+                "comparison" | "comparison-compact" => set_symbols(
+                    segments,
+                    &[
+                        ("rectangle.lefthalf.inset.filled", "Split"),
+                        ("magnifyingglass", "Lens"),
+                        ("rectangle.split.2x1", "Side by side"),
+                    ],
+                ),
+                _ => {}
+            }
+        }
         let view = unsafe { NativeView::new(NonNull::from(control).cast(), window, cx) }?;
         widget.theme(light, background);
         view.set_background(background, cx);

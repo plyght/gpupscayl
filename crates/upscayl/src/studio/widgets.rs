@@ -126,6 +126,30 @@ impl<'a> Widgets<'a> {
             primary: false,
         }
     }
+
+    pub fn tool(
+        self,
+        id: &'static str,
+        glyph: Icon,
+        symbol: &'static str,
+        label: impl Into<String>,
+        f: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + Copy + 'static,
+    ) -> Div {
+        let label = label.into();
+        let fallback = self
+            .t
+            .icon_btn(id, glyph, label.clone())
+            .when(self.enabled, |v| v.on_click(click(self.cx, f)))
+            .when(!self.enabled, |v| v.opacity(0.5).cursor_default());
+        #[cfg(target_os = "macos")]
+        let content = self.appkit().tool(id, label, symbol, fallback, f);
+        #[cfg(not(target_os = "macos"))]
+        let content = {
+            let _ = symbol;
+            fallback
+        };
+        div().size(px(28.)).flex_none().child(content)
+    }
 }
 
 pub(super) struct Button<'a> {

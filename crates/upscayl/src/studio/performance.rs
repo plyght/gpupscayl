@@ -132,6 +132,8 @@ impl Session {
 
     pub fn start(self, studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
         let editor = studio.clone();
+        let clock = self.timer();
+        window.on_next_frame(move |_, _| clock.mark("first_display_signal_ms"));
         editor.update(cx, |s, _| s.meter = Some(self.meter.clone()));
         window
             .spawn(cx, async move |cx| {
@@ -156,6 +158,17 @@ impl Session {
         };
         let first_callback = meter.launched.elapsed();
         let mut timings = meter.startup.take();
+        if self.options.wide && !self.options.startup_only {
+            cx.update(|w, _| {
+                let requested = gpui::size(px(1320.), px(848.));
+                if w.viewport_size() != requested {
+                    w.resize(requested);
+                }
+            })?;
+            for _ in 0..3 {
+                next_frame(cx).await?;
+            }
+        }
         timings.insert("first_scene_ms".into(), json!(ms(first)));
         timings.insert("next_frame_callback_ms".into(), json!(ms(first_callback)));
         let (hz, width, height, density) = cx.update(|w, app| {
@@ -267,28 +280,42 @@ impl Session {
         self.report(&report)?;
         #[cfg(target_os = "macos")]
         if self.options.screenshots.is_some() {
+            let comparison = cx.update(|w, _| {
+                if w.viewport_size().width < px(1147.) {
+                    "comparison-compact"
+                } else {
+                    "comparison"
+                }
+            })?;
+            interact(cx, "display", mac::Interaction::Select(1)).await?;
+            interact(cx, comparison, mac::Interaction::Select(1)).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.viewer.view == View::Compare
+                    && s.prefs.compare == Compare::Lens),
+                "AppKit did not select the comparison lens"
+            );
             editor.update(cx, |s, cx| {
-                s.set_compare(Compare::Lens);
                 s.prefs.lens_size = 272;
                 cx.notify();
             });
             self.capture(cx, "03-Lens").await?;
-            editor.update(cx, |s, cx| {
-                s.sheet = Some(Sheet::Settings(Tab::General));
-                cx.notify();
-            });
+            interact(cx, "preferences", mac::Interaction::Press).await?;
             interact(cx, "lens-size", mac::Interaction::Slide(264)).await?;
             ensure!(
                 editor.read_with(cx, |s, _| s.prefs.lens_size == 264),
                 "NSSlider did not update lens size"
             );
             self.capture(cx, "04-Settings").await?;
-            editor.update(cx, |s, cx| {
-                s.sheet = None;
-                s.prefs.appearance = crate::prefs::Appearance::Light;
-                s.set_compare(Compare::SideBySide);
-                cx.notify();
-            });
+            interact(cx, "appearance", mac::Interaction::Select(1)).await?;
+            interact(cx, "close-settings", mac::Interaction::Press).await?;
+            interact(cx, comparison, mac::Interaction::Select(2)).await?;
+            ensure!(
+                editor.read_with(cx, |s, _| s.sheet.is_none()
+                    && s.prefs.appearance == crate::prefs::Appearance::Light
+                    && s.viewer.view == View::Compare
+                    && s.prefs.compare == Compare::SideBySide),
+                "AppKit did not apply light side-by-side mode"
+            );
             self.capture(cx, "05-Side-by-side").await?;
         }
         Ok(())

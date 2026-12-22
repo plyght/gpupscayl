@@ -99,10 +99,13 @@ fn dialog(t: Theme, text: &'static str, width: f32, cx: &Context<Studio>) -> Div
             .pl(px(4.))
             .child(label(text, 16.).font_weight(FontWeight::SEMIBOLD))
             .child(spacer())
-            .child(
-                t.icon_btn("close-sheet", Icon::X, "Close  Esc")
-                    .on_click(click(cx, |s, _, _| s.sheet = None)),
-            ),
+            .child(Widgets::new(t, cx).tool(
+                "close-sheet",
+                Icon::X,
+                "xmark",
+                "Close  Esc",
+                |s, _, _| s.sheet = None,
+            )),
     )
 }
 
@@ -382,16 +385,17 @@ impl Studio {
         let preview = self.size_preview(input);
         let ok = preview.is_ok();
         let step = |increase| {
-            t.icon_btn(
+            Widgets::new(t, cx).tool(
                 if increase { "step-up" } else { "step-down" },
                 if increase { Icon::Plus } else { Icon::Minus },
+                if increase { "plus" } else { "minus" },
                 if increase { "Increase" } else { "Decrease" },
+                move |s, _, _| {
+                    if let Some(Sheet::Resize(v)) = &mut s.sheet {
+                        v.step(increase);
+                    }
+                },
             )
-            .on_click(click(cx, move |s, _, _| {
-                if let Some(Sheet::Resize(v)) = &mut s.sheet {
-                    v.step(increase);
-                }
-            }))
         };
         dialog(t, "Custom size", 370., cx)
             .child(Widgets::new(t, cx).segments(
@@ -1062,10 +1066,13 @@ impl Studio {
                     .flex_none()
                     .child(label(tabs[tab as usize].1, 15.).font_weight(FontWeight::SEMIBOLD))
                     .child(spacer())
-                    .child(
-                        t.icon_btn("close-settings", Icon::X, "Close  Esc")
-                            .on_click(click(cx, |s, _, _| s.sheet = None)),
-                    ),
+                    .child(Widgets::new(t, cx).tool(
+                        "close-settings",
+                        Icon::X,
+                        "xmark",
+                        "Close  Esc",
+                        |s, _, _| s.sheet = None,
+                    )),
             )
             .child(
                 div()
